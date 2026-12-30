@@ -239,6 +239,62 @@ class FixtureGuardianClient(GuardianClient):
         QTimer.singleShot(120, complete)
 
 
+def _has_refresh_evidence(cockpit: dict[str, Any]) -> bool:
+    """Live responses must distinguish explicit empty evidence from a partial reply."""
+    schedule = cockpit.get("schedule")
+    silence = cockpit.get("silence")
+    delivery = cockpit.get("delivery")
+    if (
+        not isinstance(schedule, dict)
+        or not isinstance(silence, dict)
+        or not isinstance(delivery, dict)
+    ):
+        return False
+    markets = schedule.get("markets")
+    if not isinstance(markets, list) or not all(
+        isinstance(row, dict) for row in markets
+    ):
+        return False
+    slo_keys = {
+        "good",
+        "bad",
+        "missing",
+        "pending",
+        "expected",
+        "violations",
+        "ratio",
+        "burn_rate",
+    }
+    for row in (schedule, *markets):
+        slo = row.get("slo_30d")
+        if not isinstance(slo, dict) or not slo_keys <= slo.keys():
+            return False
+    for name in ("fresh_data", "trusted_decision"):
+        coverage = silence.get(name)
+        if (
+            not isinstance(coverage, dict)
+            or not {"enabled", "usable", "ratio", "affected", "known"}
+            <= coverage.keys()
+        ):
+            return False
+    for kind in ChannelKind:
+        channel = delivery.get(kind.value)
+        if (
+            not isinstance(channel, dict)
+            or not {
+                "configured",
+                "mode",
+                "last_attempt_at",
+                "last_success_at",
+                "success",
+                "error_code",
+            }
+            <= channel.keys()
+        ):
+            return False
+    return True
+
+
 class LocalSocketGuardianClient(GuardianClient):
     """Asynchronous UI adapter over Guardian's canonical JSON-RPC transport.
 
@@ -548,19 +604,12 @@ class LocalSocketGuardianClient(GuardianClient):
             not isinstance(cockpit, dict)
             or not isinstance(config, dict)
             or not {"assets", "channels", "preferences", "revision"} <= config.keys()
-            or not {"schedule", "silence", "delivery_mode", "reason_codes"}
-            <= cockpit.keys()
+            or not {"delivery_mode", "reason_codes"} <= cockpit.keys()
             or not isinstance(incidents, dict)
             or "items" not in incidents
             or not isinstance(cockpit.get("providers"), dict)
             or "capabilities" not in cockpit["providers"]
-            or not isinstance(cockpit.get("delivery"), dict)
-            or not all(
-                isinstance(cockpit["delivery"].get(kind.value), dict)
-                and {"configured", "mode", "success", "last_success_at"}
-                <= cockpit["delivery"][kind.value].keys()
-                for kind in ChannelKind
-            )
+            or not _has_refresh_evidence(cockpit)
         ):
             self.request_failed.emit("refresh", "incomplete_response")
             return

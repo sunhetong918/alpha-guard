@@ -441,17 +441,28 @@ def test_reconnect_without_snapshot_keeps_cached_badge(qt_app):
     window.close()
 
 
-@pytest.mark.parametrize("missing", ["providers", "whatsapp", "schedule", "revision"])
+@pytest.mark.parametrize(
+    "missing",
+    [
+        ("cockpit", "providers"),
+        ("cockpit", "delivery", "whatsapp"),
+        ("cockpit", "delivery", "telegram", "error_code"),
+        ("cockpit", "schedule"),
+        ("cockpit", "schedule", "markets"),
+        ("cockpit", "schedule", "slo_30d", "violations"),
+        ("cockpit", "schedule", "markets", 0, "slo_30d"),
+        ("cockpit", "silence", "fresh_data"),
+        ("cockpit", "silence", "trusted_decision", "known"),
+        ("config", "revision"),
+    ],
+)
 def test_incomplete_refresh_never_publishes_a_snapshot(qt_app, missing):
     payload = _fixture_payload()
-    cockpit = payload["cockpit"]
-    cockpit["providers"] = payload["providers"]
-    if missing == "whatsapp":
-        del cockpit["delivery"][missing]
-    elif missing == "revision":
-        del payload["config"][missing]
-    else:
-        del cockpit[missing]
+    payload["cockpit"]["providers"] = payload["providers"]
+    parent = payload
+    for key in missing[:-1]:
+        parent = parent[key]
+    del parent[missing[-1]]
     client = LocalSocketGuardianClient("offline", TOKEN)
     snapshots, errors = [], []
     client.snapshot_ready.connect(snapshots.append)
@@ -511,3 +522,35 @@ def test_summary_badges_reflect_their_own_evidence(
         assert ".000001" in overview.generated_at.text()
     overview.close()
     incidents.close()
+
+
+def test_refresh_accepts_explicitly_empty_and_unknown_evidence(qt_app, offline_receipts):
+    from state.cockpit import build_corrupt_reliability_cockpit
+
+    fixture = _fixture_payload()
+    client = LocalSocketGuardianClient("offline", TOKEN)
+    snapshots, errors = [], []
+    client.snapshot_ready.connect(snapshots.append)
+    client.request_failed.connect(lambda purpose, code: errors.append((purpose, code)))
+    empty = build_corrupt_reliability_cockpit(
+        generated_at=_fixture_snapshot().cockpit.generated_at,
+        enabled_instruments={},
+    )
+    try:
+        for receipt in [*offline_receipts.values(), empty]:
+            client._complete_refresh(
+                {
+                    "results": {
+                        "cockpit.get": receipt,
+                        "config.get": fixture["config"],
+                        "health.get": fixture["health"],
+                        "incidents.list": {"items": []},
+                    }
+                }
+            )
+        assert not errors and len(snapshots) == len(offline_receipts) + 1
+        assert not snapshots[-1].cockpit.markets
+        assert not snapshots[-1].cockpit.fresh_data.known
+        assert snapshots[-1].cockpit.overall_color is StatusColor.RED
+    finally:
+        client.close()
