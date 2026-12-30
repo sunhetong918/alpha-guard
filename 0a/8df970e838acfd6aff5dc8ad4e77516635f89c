@@ -1,0 +1,33 @@
+desktop/ui/client.py
+  fe874b3a3df0faab 242-297,607,612
+tests/test_desktop_ui.py
+  fe874b3a3df0faab 444-458,461-465,525-556
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.9.9",
+  "base_commit_sha": "0a8df970e838acfd6aff5dc8ad4e77516635f89c",
+  "prompts": {
+    "fe874b3a3df0faab": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c664-3288-7402-9fe7-5c4c270a05ba",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "孙鹤桐 <sunhetong@cvte.com>",
+      "messages": [],
+      "total_additions": 110,
+      "total_deletions": 18,
+      "accepted_lines": 110,
+      "overriden_lines": 0,
+      "messages_url": "https://gitai.cvte.com/cas/ef71b2973e4efcd8bdb924ea0ae4073dd4978e0cba75c23716f0a6a3abc5233e",
+      "token_usage": {
+        "input_tokens": 359669,
+        "output_tokens": 66422,
+        "cache_read_tokens": 20595050,
+        "cache_creation_tokens": null,
+        "total_cost": null
+      }
+    }
+  }
+}
