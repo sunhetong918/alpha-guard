@@ -1,0 +1,31 @@
+tests/test_scheduler.py
+  fe874b3a3df0faab 252-304
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.9.9",
+  "base_commit_sha": "e1ab1584fa72236e7d4d96319929816852bf4bbb",
+  "prompts": {
+    "fe874b3a3df0faab": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c664-3288-7402-9fe7-5c4c270a05ba",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "孙鹤桐 <sunhetong@cvte.com>",
+      "messages": [],
+      "total_additions": 3010,
+      "total_deletions": 566,
+      "accepted_lines": 2672,
+      "overriden_lines": 0,
+      "messages_url": "https://gitai.cvte.com/cas/82edde026a2d89d37fa0946eb0ee3ece58b2442989997be908667c2435eb83a5",
+      "token_usage": {
+        "input_tokens": 332367,
+        "output_tokens": 57163,
+        "cache_read_tokens": 16377204,
+        "cache_creation_tokens": null,
+        "total_cost": null
+      }
+    }
+  }
+}
