@@ -249,3 +249,56 @@ def test_market_helpers_reject_naive_time_but_accept_exchange_aliases(
 ) -> None:
     with pytest.raises(ValueError, match="timezone-aware"):
         next_market_run(market, datetime(2024, 1, 1))
+
+
+# 2024 regular continuous trading sessions (excludes closing auctions).
+# Source links and dependency differential procedure in docs/RELIABILITY.md.
+@pytest.mark.parametrize(
+    "market,instant,expected,following,phase,watermark",
+    [
+        ("HK", "03-29T06:00", "03-28T01:25", "04-02T01:25", "closed", "03-28T08:00"),
+        ("HK", "04-01T01:00", "03-28T01:25", "04-02T01:25", "closed", "03-28T08:00"),
+        ("HK", "04-02T03:59", "04-02T01:25", "04-03T01:25", "open", None),
+        ("HK", "04-02T04:00", "04-02T01:25", "04-03T01:25", "closed", "04-02T04:00"),
+        ("HK", "04-02T04:59", "04-02T01:25", "04-03T01:25", "closed", "04-02T04:00"),
+        ("HK", "04-02T05:00", "04-02T01:25", "04-03T01:25", "open", None),
+        (
+            "HK",
+            "12-24T06:00",
+            "12-24T01:25",
+            "12-27T01:25",
+            "post_close",
+            "12-24T04:00",
+        ),
+        ("US", "03-08T15:00", "03-08T14:25", "03-11T13:25", "open", None),
+        ("US", "03-11T13:00", "03-08T14:25", "03-11T13:25", "pre_open", "03-08T21:00"),
+        ("US", "03-11T13:30", "03-11T13:25", "03-12T13:25", "open", None),
+        ("US", "11-04T14:00", "11-01T13:25", "11-04T14:25", "pre_open", "11-01T20:00"),
+    ],
+)
+def test_exchange_break_and_holiday_calendar_parity(
+    market, instant, expected, following, phase, watermark
+):
+    def utc(value):
+        return datetime.fromisoformat(f"2024-{value}+00:00")
+
+    at = utc(instant)
+    window = latest_expected_market_scan(market, at)
+    upcoming = next_market_run(market, at)
+    context = market_freshness_context(market, at)
+    assert window.expected_at.astimezone(UTC) == utc(expected)
+    assert upcoming.astimezone(UTC) == utc(following)
+    for local in (window.expected_at, upcoming):
+        assert local.tzinfo == MARKET_SCHEDULES[market].timezone
+        assert (local.hour, local.minute) == (9, 25)
+    assert window.deadline_at.strftime("%H:%M") == "09:40"
+    assert context.market_phase == phase
+    assert context.expected_source_after == (utc(watermark) if watermark else None)
+    if watermark:
+        local_mark = context.expected_source_after.astimezone(
+            MARKET_SCHEDULES[market].timezone
+        )
+        assert local_mark.hour == (12 if watermark.endswith("04:00") else 16)
+    assert expected_market_scans_between(market, window.expected_at, upcoming) == (
+        window,
+    )
