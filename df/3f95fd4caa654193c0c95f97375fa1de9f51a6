@@ -1,0 +1,87 @@
+desktop/ui/formatters.py
+  fe874b3a3df0faab 43,52,92-96,139,148-149
+tests/test_main.py
+  fe874b3a3df0faab 3363,3367-3373,4115,4164,4177,4225-4228
+tests/test_reliability_replay.py
+  fe874b3a3df0faab 1-100
+tests/test_state.py
+  fe874b3a3df0faab 4405-4474
+tests/conftest.py
+  fe874b3a3df0faab 90-110
+desktop/ui/widgets.py
+  fe874b3a3df0faab 137-140
+notifier/mobile.py
+  fe874b3a3df0faab 7,15,30-48,53,58-73,76-79,118,120,129,131,134,137,143-144,147-153,157-161,167,173,179,183-185,191,193,198,213-224,229,246,251-267,323-342
+reliability/freshness.py
+  fe874b3a3df0faab 636-640
+desktop/ui/theme.py
+  fe874b3a3df0faab 46-56
+main.py
+  fe874b3a3df0faab 380-381,726-757,1732,1793,1986-2004,2007-2008,2020,2088,2459-2462,4139-4153
+state/timeline.py
+  fe874b3a3df0faab 1-147
+tests/test_cockpit.py
+  fe874b3a3df0faab 3077-3190
+state/cockpit.py
+  fe874b3a3df0faab 24,225,348,388-403,526,651-690,704-746,855,933,961,971,1159,1227-1250,1261,1274,1287,1322
+tests/replay_reliability.py
+  fe874b3a3df0faab 1-322
+tests/benchmark_run_records.py
+  fe874b3a3df0faab 1-48
+README.md
+  fe874b3a3df0faab 341-343
+docs/RELIABILITY.md
+  fe874b3a3df0faab 3,126-137,140-141,155-169
+desktop/ui/client.py
+  fe874b3a3df0faab 545-566,570-571,573
+scheduler.py
+  fe874b3a3df0faab 61-64,317
+desktop/ui/pages.py
+  fe874b3a3df0faab 69-80,121-136,172-173,247-249,270,282-287,318-322,365-373,415,419-425,569-570,622-630,650,658,664,666-670,672-673,700-704,706,734-747,907
+desktop/ui/window.py
+  fe874b3a3df0faab 5-7,44,145,151-153,189-192,466-489,491-496,498-499,513,564-567,573-574
+desktop/ui/models.py
+  fe874b3a3df0faab 270-271,277,322-323,429-446,459-461,487-490,660
+tests/test_desktop_ui.py
+  fe874b3a3df0faab 372-373,392-513
+tests/test_mobile_notifier.py
+  fe874b3a3df0faab 6-7,170-429
+tests/test_packaging.py
+  fe874b3a3df0faab 133
+tests/test_digest_delivery.py
+  fe874b3a3df0faab 95,108-111
+state/store.py
+  fe874b3a3df0faab 16,19,249-263,1185-1271,1519,1645-1681,1763,1767-1792,1796,1822,2191-2204,2843-2851,2858-2876,6597-6629,6631-6634,6682,6693,6736-6737
+tests/fixtures/reliability_replay.json
+  fe874b3a3df0faab 1-511
+research/digest.py
+  fe874b3a3df0faab 311,314
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.9.9",
+  "base_commit_sha": "df3f95fd4caa654193c0c95f97375fa1de9f51a6",
+  "prompts": {
+    "fe874b3a3df0faab": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c664-3288-7402-9fe7-5c4c270a05ba",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "孙鹤桐 <sunhetong@cvte.com>",
+      "messages": [],
+      "total_additions": 2622,
+      "total_deletions": 0,
+      "accepted_lines": 2622,
+      "overriden_lines": 0,
+      "messages_url": "https://gitai.cvte.com/cas/d0ca3ad8ba94433800fc9d1e0eba7d01296666f1cdd9e113cb689d8e550aea33",
+      "token_usage": {
+        "input_tokens": 332367,
+        "output_tokens": 57163,
+        "cache_read_tokens": 16377204,
+        "cache_creation_tokens": null,
+        "total_cost": null
+      }
+    }
+  }
+}
