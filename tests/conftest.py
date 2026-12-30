@@ -87,3 +87,24 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
         for message in _QT_LIFECYCLE_MESSAGES:
             terminalreporter.write_line(message)
         _QT_LIFECYCLE_MESSAGES.clear()
+
+
+@pytest.fixture
+def delivery_clock(monkeypatch):
+    """Exercise retries without sleeping or silently crossing a UTC day."""
+    from datetime import UTC, datetime, timedelta
+
+    class Clock(datetime):
+        current = datetime(2026, 8, 10, 14, 0, tzinfo=UTC)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current.astimezone(tz)
+
+        @classmethod
+        def advance(cls):
+            cls.current += timedelta(seconds=2)
+
+    monkeypatch.setattr("main.datetime", Clock)
+    monkeypatch.setattr("research.digest.datetime", Clock)
+    return Clock

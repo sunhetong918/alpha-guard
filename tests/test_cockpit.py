@@ -3074,3 +3074,117 @@ def test_run_log_repair_is_blue_until_post_repair_full_scan(
         "GREEN",
     )
     assert secret not in json.dumps((corrupt, calibrating, restored), sort_keys=True)
+
+
+@pytest.mark.parametrize("market,ticker", [("US", "AAPL"), ("HK", "00700")])
+@pytest.mark.parametrize("status", ["missing", "pending", "good", "bad"])
+@pytest.mark.parametrize("offset", [-1, 0, 1])
+def test_exact_deadline_stays_within_grace_without_slo_violation(
+    tmp_path, market, ticker, status, offset
+):
+    window = latest_expected_market_scan(market, datetime(2026, 8, 10, 14, tzinfo=UTC))
+    at = window.deadline_at + timedelta(microseconds=offset)
+    with StateStore(tmp_path / "edge.db") as store:
+        store.set_protection_scope(
+            [market],
+            enabled_instruments_by_market={market: (ticker,)},
+            now=window.expected_at - timedelta(minutes=1),
+        )
+        store.observe_protection(
+            _observation(
+                f"market:{market}", "baseline", window.expected_at, full_scan=True
+            )
+        )
+        if status != "missing":
+            completed = min(at, window.deadline_at)
+            store.record_protection_window(
+                window.key,
+                market,
+                window.expected_at,
+                window.deadline_at,
+                status,
+                actual_at=completed,
+                enabled_instruments=1,
+                usable_instruments=int(status == "good"),
+                now=completed,
+            )
+        receipt = build_reliability_cockpit(
+            store=store, enabled_instruments={ticker: market}, generated_at=at
+        )
+        item = receipt["schedule"]["markets"][0]
+        slo = item["slo_30d"]
+        assert slo["expected"] == int(offset > 0)
+        assert slo["violations"] == int(offset > 0 and status != "good")
+        if offset <= 0:
+            assert slo["error_rate"] is slo["burn_rate"] is None
+        if status in ("missing", "pending"):
+            assert item["deadline_state"] == ("within_grace" if offset <= 0 else status)
+            assert ("deadline_missed" in receipt["reason_codes"]) == (offset > 0)
+            finalized, _ = store.finalize_overdue_market_windows(
+                market,
+                ((window.key, window.expected_at, window.deadline_at),),
+                enabled_tickers=(ticker,),
+                now=at,
+            )
+            assert list(finalized) == ([window.key] if offset > 0 else [])
+        else:
+            assert item["deadline_state"] == (
+                "completed" if status == "good" else "bad"
+            )
+            assert receipt["overall_color"] == ("GREEN" if status == "good" else "RED")
+
+
+@pytest.mark.parametrize("market,ticker", [("US", "AAPL"), ("HK", "00700")])
+def test_reactivation_after_expected_time_has_no_prior_responsibility(
+    tmp_path, market, ticker
+):
+    window = latest_expected_market_scan(market, datetime(2026, 8, 10, 14, tzinfo=UTC))
+    with StateStore(tmp_path / "edge.db") as store:
+        store.set_protection_scope(
+            [market], now=window.expected_at - timedelta(hours=1)
+        )
+        store.set_protection_scope([], now=window.expected_at)
+        store.set_protection_scope(
+            [market],
+            enabled_instruments_by_market={market: (ticker,)},
+            now=window.deadline_at,
+        )
+        receipt = build_reliability_cockpit(
+            store=store,
+            enabled_instruments={ticker: market},
+            generated_at=window.deadline_at + timedelta(microseconds=1),
+        )
+        item = receipt["schedule"]["markets"][0]
+        assert item["deadline_state"] == "outside_activation"
+        assert item["slo_30d"]["ratio"] is None
+
+
+def test_receipt_reads_one_snapshot_and_rechecks_next_commit(tmp_path, monkeypatch):
+    from test_state import _valid_stock_run_detail
+    import sqlite3
+
+    now = datetime(2026, 8, 10, 14, tzinfo=UTC)
+    path = tmp_path / "version.db"
+    with StateStore(path) as store:
+        store.record_run("stock-scan:US", "success", _valid_stock_run_detail(), now=now)
+        original = store.run_records
+        calls = 0
+
+        def change_old_row(**kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                with sqlite3.connect(path) as writer:
+                    writer.execute("UPDATE run_log SET detail = '{}' WHERE id = 1")
+            return original(**kwargs)
+
+        monkeypatch.setattr(store, "run_records", change_old_row)
+        receipt = build_reliability_cockpit(
+            store=store, enabled_instruments={}, generated_at=now
+        )
+        assert receipt["state"] == "UNCONFIGURED"
+        after = build_reliability_cockpit(
+            store=store, enabled_instruments={}, generated_at=now
+        )
+        assert after["reason_codes"] == ["state_corrupt"] and calls == 2
+        assert not store.connection.in_transaction

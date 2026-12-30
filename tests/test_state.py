@@ -4402,3 +4402,73 @@ def test_contract_scope_delete_and_readd_resets_only_readded_market(
     assert readded["market_epochs"]["US"] == (
         T0 + timedelta(hours=2)
     ).isoformat(timespec="microseconds")
+
+
+def test_cached_latest_still_detects_old_corrupt_row(tmp_path):
+    path = tmp_path / "snapshot.db"
+    with StateStore(path) as store:
+        first = store.record_run(
+            "stock-scan:US", "success", _valid_stock_run_detail(), now=T0
+        )
+        for offset in (3, 1, 3):
+            store.record_run(
+                "stock-scan:HK",
+                "success",
+                _valid_stock_run_detail(),
+                now=T0 + timedelta(seconds=offset),
+            )
+        for job in ("stock-scan:US", "stock-scan:HK", "news-scan", None):
+            assert store.run_records(job=job, limit=1) == store.run_records(job=job)[:1]
+        mutated = store.run_records(limit=1)
+        mutated[0]["detail"]["fresh_data"]["affected"].append("DUMMY")
+        assert store.run_records(limit=1) != mutated
+        with pytest.raises(CorruptProtectionStateError):
+            store.run_records(not_after=T0, limit=1)
+        with sqlite3.connect(path) as other:
+            other.execute("UPDATE run_log SET detail='{}' WHERE id=?", (first,))
+        with pytest.raises(CorruptProtectionStateError):
+            store.run_records(job="stock-scan:HK", limit=1)
+    replacement = tmp_path / "new.db"
+    with StateStore(replacement) as new:
+        new.record_run("stock-scan:US", "success", {}, now=T0)
+    replacement.replace(path)
+    with StateStore(path) as restored:
+        with pytest.raises(CorruptProtectionStateError):
+            restored.run_records(limit=1)
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        {"provider": "unproven"},
+        {"market": "HK"},
+        {"unavailable": ["AAA.price"]},
+        {"usable": ["not an identifier"]},
+        {"unexpected": "text"},
+    ],
+)
+def test_bad_rule_impacts_are_rejected_even_outside_the_run_view(tmp_path, tamper):
+    detail = _valid_stock_run_detail()
+    failure = {
+        "provider": "demo",
+        "operation": "quote",
+        "market": "US",
+        "reason": "timeout",
+    }
+    detail["reliability"].update(
+        provider_capability_failures=[{**failure, "circuit": "closed"}],
+        provider_impacts=[
+            {
+                **failure,
+                "ticker": "AAA",
+                "usable": ["AAA.price"],
+                "unavailable": [],
+                **tamper,
+            }
+        ],
+    )
+    with StateStore(tmp_path / "runs.db") as store:
+        store.record_run("stock-scan:US", "success", detail, now=T0)
+        store.record_run("stock-scan:HK", "success", _valid_stock_run_detail(), now=T0)
+        with pytest.raises(CorruptProtectionStateError):
+            store.run_records(job="stock-scan:HK", limit=1)

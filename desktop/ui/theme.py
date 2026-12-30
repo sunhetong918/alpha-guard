@@ -43,6 +43,17 @@ QFrame#topbar {{
     background: #101411;
     border-bottom: 1px solid {COLORS["line"]};
 }}
+QLabel#snapshotNotice {{
+    padding: 7px 20px;
+    background: {COLORS["panel_raised"]};
+    color: {COLORS["muted"]};
+}}
+QLabel#snapshotNotice[cached="true"] {{
+    background: #352818;
+    color: {COLORS["amber"]};
+    font-weight: 650;
+    border-left: 3px solid {COLORS["amber"]};
+}}
 QFrame#safetyFooter {{
     background: #0A0D0B;
     border-top: 1px solid {COLORS["line"]};

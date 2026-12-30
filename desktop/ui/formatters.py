@@ -40,7 +40,7 @@ DEADLINE_LABELS = {
     "within_grace": "宽限期内",
     "completed": "按时完成",
     "missing": "已漏跑",
-    "pending": "证据待定",
+    "pending": "逾期未确认",
     "bad": "未达标",
 }
 
@@ -49,7 +49,7 @@ DEADLINE_COLORS = {
     "within_grace": StatusColor.BLUE,
     "completed": StatusColor.GREEN,
     "missing": StatusColor.RED,
-    "pending": StatusColor.AMBER,
+    "pending": StatusColor.RED,
     "bad": StatusColor.RED,
 }
 
@@ -89,6 +89,11 @@ INCIDENT_LABELS = {
 }
 
 REASON_LABELS = {
+    "timeout": "请求超时",
+    "partial_coverage": "覆盖不完整",
+    "stale_data": "字段已过期",
+    "unknown_freshness": "新鲜度未知",
+    "whatsapp_unavailable": "WhatsApp 未能确认受理",
     "provider_degraded": "上游能力退化",
     "provider_unreliable": "上游能力不可靠",
     "insufficient_samples": "真实调用样本不足",
@@ -131,6 +136,7 @@ def format_time(
     timezone: str = "Asia/Shanghai",
     *,
     include_date: bool = True,
+    precise: bool = False,
 ) -> str:
     if value is None:
         return "尚无证据"
@@ -139,7 +145,8 @@ def format_time(
     except ZoneInfoNotFoundError:
         zone = ZoneInfo("UTC")
     local = value.astimezone(zone)
-    return local.strftime("%m-%d %H:%M:%S" if include_date else "%H:%M:%S")
+    stamp = "%H:%M:%S.%f" if precise and local.microsecond else "%H:%M:%S"
+    return local.strftime(f"%Y-%m-%d {stamp} %z" if include_date else stamp)
 
 
 def elapsed_seconds(start: datetime | None, end: datetime | None) -> str:

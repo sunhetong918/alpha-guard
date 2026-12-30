@@ -254,9 +254,7 @@ class LocalSocketGuardianClient(GuardianClient):
         ("health.get", {}),
         ("cockpit.get", {}),
         ("config.get", {}),
-        ("runs.list", {"limit": 50}),
         ("incidents.list", {"limit": 50}),
-        ("providers.list", {}),
     )
 
     def __init__(
@@ -543,24 +541,36 @@ class LocalSocketGuardianClient(GuardianClient):
         results = operation["results"]
         cockpit = results.get("cockpit.get")
         config = results.get("config.get")
-        cockpit_data = cockpit if isinstance(cockpit, dict) else {}
-        config_data = config if isinstance(config, dict) else {}
-
-        providers = results.get("providers.list", {"capabilities": []})
         incidents = results.get("incidents.list")
-        if incidents is None:
-            incidents = {"items": []}
-        if isinstance(incidents, list):
-            incidents = {"items": incidents}
-        if isinstance(providers, list):
-            providers = {"capabilities": providers}
+        # Use the capabilities in this receipt. Separate runs/providers calls
+        # rebuild the entire cockpit and may describe a different generation.
+        if (
+            not isinstance(cockpit, dict)
+            or not isinstance(config, dict)
+            or not {"assets", "channels", "preferences", "revision"} <= config.keys()
+            or not {"schedule", "silence", "delivery_mode", "reason_codes"}
+            <= cockpit.keys()
+            or not isinstance(incidents, dict)
+            or "items" not in incidents
+            or not isinstance(cockpit.get("providers"), dict)
+            or "capabilities" not in cockpit["providers"]
+            or not isinstance(cockpit.get("delivery"), dict)
+            or not all(
+                isinstance(cockpit["delivery"].get(kind.value), dict)
+                and {"configured", "mode", "success", "last_success_at"}
+                <= cockpit["delivery"][kind.value].keys()
+                for kind in ChannelKind
+            )
+        ):
+            self.request_failed.emit("refresh", "incomplete_response")
+            return
         try:
             snapshot = DashboardSnapshot.from_payloads(
                 health=results.get("health.get"),
-                cockpit=cockpit_data,
-                config=config_data,
+                cockpit=cockpit,
+                config=config,
                 incidents=incidents,
-                providers=providers,
+                providers=cockpit["providers"],
             )
         except PayloadError as exc:
             self.request_failed.emit("refresh", str(exc))

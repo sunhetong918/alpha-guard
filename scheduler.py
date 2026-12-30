@@ -58,6 +58,10 @@ class ExpectedMarketWindow:
     expected_at: datetime
     deadline_at: datetime
 
+    def overdue_at(self, at: datetime) -> bool:
+        """Grace includes the deadline itself, across exchange time zones."""
+        return _aware(at).astimezone(timezone.utc) > self.deadline_at.astimezone(timezone.utc)
+
     @property
     def key(self) -> str:
         return f"{self.market}:{self.session.isoformat()}"
@@ -310,7 +314,7 @@ def expected_market_scans_between(
     *,
     grace: timedelta = DEFAULT_PROTECTION_GRACE,
 ) -> tuple[ExpectedMarketWindow, ...]:
-    """Enumerate due protection promises for a bounded SLO window."""
+    """Enumerate deadlines in [start, end]. Check overdue_at for violations."""
 
     if grace < timedelta(0):
         raise ValueError("grace must be non-negative")

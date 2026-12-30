@@ -632,9 +632,12 @@ def gate_snapshot_for_decision(
     for field in sorted(selected):
         evidence = report.fields.get(field)
         if evidence is None or not evidence.usable_for_signal:
-            context_values[field] = snapshot.get(field)
-            gated[field] = None
             issue = f"{field}:reliability_gate"
+            # The adapter and the workflow both gate. A second pass over an
+            # already blanked field must not erase its diagnostic source value.
+            if snapshot.get(field) is not None or issue not in issues:
+                context_values[field] = snapshot.get(field)
+            gated[field] = None
             if issue not in issues:
                 issues.append(issue)
     gated["context_values"] = context_values

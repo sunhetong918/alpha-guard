@@ -338,7 +338,9 @@ Silence Plane 的颜色只表达运行保护状态：
 
 普通保护事故后，第一次具有新 observation ID 的健康 full scan 进入 `BLUE`，第二次 distinct full scan 才恢复 `GREEN`；重复 ID 或非完整扫描不计数。事故通知只发送状态边沿和最终恢复边沿，不会每轮重复刷屏。
 
-当前 Reliability Cockpit 是 CLI 的机器可读收据：
+桌面失联时会保留带日期和时区的历史快照。重连后请等待完整新回执。CLI 与桌面共享 `timeline`，按来源核对缺失和仍可验证的规则，独立显示送达结果未知及恢复条件。[离线回放和故障处理](docs/RELIABILITY.md#离线回放与升级复核)可在合成数据上验证跨窗口恢复。
+
+查看当前 Reliability Cockpit 的机器可读收据
 
 ```bash
 uv run alpha-guard status --json

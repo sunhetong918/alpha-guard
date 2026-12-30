@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -12,7 +12,7 @@ from config import Settings
 from state import StateStore
 
 from .heartbeat import delivery_config_fingerprints
-from .telegram_bot import send_incident, send_message, send_news_alert, send_signal
+from .telegram_bot import NotificationConfigurationError, send_incident, send_message, send_news_alert, send_signal
 from .whatsapp import WhatsAppDeliveryResult, WhatsAppNotifier
 
 MobileChannel = Literal["telegram", "whatsapp"]
@@ -27,19 +27,55 @@ class ChannelDelivery:
     attempted: bool
     accepted: bool
     error_code: str | None = None
+    uncertain: bool = False
+    retry_at: str | None = None
+
+    @property
+    def outcome(self) -> str:
+        if self.uncertain:
+            return "uncertain"
+        if self.accepted and self.error_code is None:
+            return "accepted"
+        return "rejected" if self.attempted else "leased"
+
+    @property
+    def next_action(self) -> str:
+        return {
+            "accepted": "none",
+            "leased": "wait_for_lease",
+            "rejected": "check_rejection",
+            "uncertain": "verify_before_retry",
+        }[self.outcome]
 
 
 @dataclass(frozen=True, slots=True)
 class MobileDeliveryReport:
-    business_key: str
+    business_key: str = field(repr=False)
     required_channels: tuple[MobileChannel, ...]
     channels: tuple[ChannelDelivery, ...]
 
     @property
-    def accepted(self) -> bool:
-        return bool(self.required_channels) and all(
-            item.accepted for item in self.channels
+    def status(self) -> str:
+        if not self.required_channels:
+            return "not_configured"
+        expected = set(self.required_channels)
+        if (
+            len(expected) != len(self.required_channels)
+            or len(self.channels) != len(expected)
+            or {item.channel for item in self.channels} != expected
+            or not expected <= {"telegram", "whatsapp"}
+        ):
+            return "invalid_report"
+        outcomes = {item.outcome for item in self.channels}
+        return next(
+            state
+            for state in ("uncertain", "leased", "rejected", "accepted")
+            if state in outcomes
         )
+
+    @property
+    def accepted(self) -> bool:
+        return self.status == "accepted"
 
     @property
     def attempted(self) -> bool:
@@ -79,8 +115,9 @@ async def deliver_mobile(
     telegram_sender: TelegramSender | None = None,
     whatsapp_sender: WhatsAppSender | None = None,
     record_delivery_state: bool = True,
+    channel_keys: Mapping[str, str] | None = None,
 ) -> MobileDeliveryReport:
-    """Deliver one business edge exactly once per enabled channel generation."""
+    """Deduplicate accepted sends. An interrupted send may still reach its target."""
 
     started_at = _aware(now)
     # A caller-supplied historical/replay clock must never be mixed with the
@@ -89,56 +126,76 @@ async def deliver_mobile(
     fingerprints = delivery_config_fingerprints(settings)
     required = configured_mobile_channels(settings)
     results: list[ChannelDelivery] = []
+    claim_at = started_at
     for channel in required:
+        key = channel_keys[channel] if channel_keys else business_key
         fingerprint = fingerprints[channel]
         claim = store.claim_outbound_delivery(
-            business_key,
+            key,
             channel,
             fingerprint,
-            now=started_at,
+            now=claim_at,
         )
         if claim is None:
             existing = {
                 item["channel"]: item
                 for item in store.outbound_deliveries(
-                    business_key=business_key,
-                    not_after=started_at,
+                    business_key=key,
+                    not_after=claim_at,
                 )
             }.get(channel)
+            accepted = bool(
+                existing
+                and existing["status"] == "sent"
+                and existing["config_fingerprint"] == fingerprint
+            )
+            previous = _last_attempt(store, key, channel, fingerprint, claim_at)
+            unknown = not accepted and previous.get("outcome") == "uncertain"
             results.append(
                 ChannelDelivery(
                     channel,
-                    attempted=False,
-                    accepted=bool(existing and existing["status"] == "sent"),
+                    False,
+                    accepted,
+                    previous.get("error_code") if unknown else None,
+                    unknown,
+                    previous.get("retry_at") if unknown else None,
                 )
             )
             continue
 
         error_code: str | None = None
+        submitted = False
         try:
             if channel == "telegram":
                 telegram_delivery = telegram_sender or _telegram_sender(
                     kind, payload, settings
                 )
+                submitted = True
                 await telegram_delivery()
             else:
                 whatsapp_delivery = whatsapp_sender or _whatsapp_sender(
                     kind, settings
                 )
+                submitted = True
                 delivery = await asyncio.to_thread(whatsapp_delivery)
                 if not delivery.success:
                     error_code = delivery.category
+                    submitted = error_code in {
+                        "timeout", "connection", "http_server", "protocol_error", "tls"
+                    }
                     raise _ChannelRejected
         except Exception as exc:  # noqa: BLE001 - secret-safe channel boundary
             if error_code is None:
                 error_code = _error_code(exc)
             finished_at = _aware(runtime_clock())
+            unknown = submitted and not _confirmed_rejection(exc)
             store.mark_outbound_delivery_failed(
-                business_key,
+                key,
                 channel,
                 fingerprint,
                 claim,
                 error_code,
+                uncertain=unknown,
                 now=finished_at,
             )
             if record_delivery_state:
@@ -153,12 +210,23 @@ async def deliver_mobile(
                     now=finished_at,
                 )
             results.append(
-                ChannelDelivery(channel, True, False, error_code)
+                ChannelDelivery(
+                    channel,
+                    True,
+                    False,
+                    error_code,
+                    unknown,
+                    _last_attempt(store, key, channel, fingerprint, finished_at).get(
+                        "retry_at"
+                    )
+                    if unknown
+                    else None,
+                )
             )
         else:
             finished_at = _aware(runtime_clock())
             store.mark_outbound_delivery_sent(
-                business_key,
+                key,
                 channel,
                 fingerprint,
                 claim,
@@ -175,8 +243,26 @@ async def deliver_mobile(
                     now=finished_at,
                 )
             results.append(ChannelDelivery(channel, True, True))
+        claim_at = finished_at
 
     return MobileDeliveryReport(business_key, required, tuple(results))
+
+
+def _last_attempt(
+    store: StateStore,
+    key: str,
+    channel: str,
+    fingerprint: str,
+    at: datetime,
+) -> dict[str, Any]:
+    return next(
+        (
+            item
+            for item in reversed(store.outbound_attempts(now=at, business_key=key))
+            if item["channel"] == channel and item["config_fingerprint"] == fingerprint
+        ),
+        {},
+    )
 
 
 def _telegram_sender(
@@ -232,6 +318,26 @@ def _aware(value: datetime) -> datetime:
 
 class _ChannelRejected(RuntimeError):
     pass
+
+
+def _confirmed_rejection(exc: Exception) -> bool:
+    if isinstance(exc, NotificationConfigurationError):
+        return True
+    # Import only on the optional Telegram transport path. A timeout or a
+    # generic network failure is deliberately not evidence of non-acceptance.
+    if not type(exc).__module__.startswith("telegram."):
+        return False
+    from telegram.error import (
+        BadRequest,
+        ChatMigrated,
+        Forbidden,
+        InvalidToken,
+        RetryAfter,
+    )
+
+    return isinstance(
+        exc, (BadRequest, ChatMigrated, Forbidden, InvalidToken, RetryAfter)
+    )
 
 
 def _error_code(exc: BaseException) -> str:

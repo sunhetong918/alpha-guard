@@ -21,6 +21,7 @@ from reliability import (
 )
 from scheduler import expected_market_scans_between, latest_expected_market_scan
 
+from .timeline import delivery_incidents, market_incidents
 from .blindness import ProtectionSnapshot, ProtectionState, STATE_COLORS
 from .store import CorruptProtectionStateError, StateStore, instrument_set_hash
 
@@ -221,14 +222,10 @@ def _provider_key(storage_key: str) -> ProviderKey:
 
 
 def _provider_capabilities(
-    store: StateStore,
+    raw: Mapping[str, Any] | None,
     *,
     generated_at: datetime,
 ) -> list[dict[str, Any]]:
-    raw = store.load_provider_runtime_state(
-        strict=True,
-        not_after=generated_at,
-    )
     if raw is None:
         return []
     try:
@@ -348,6 +345,7 @@ def _receipt(
     trusted_decision: Mapping[str, Any] | None = None,
     recent_runs: list[dict[str, Any]] | None = None,
     watchdog: Mapping[str, Any] | None = None,
+    incidents: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     ratio = usable / enabled if enabled else None
     slo_good = sum(item.get("slo_30d", {}).get("good", 0) for item in schedule)
@@ -387,6 +385,22 @@ def _receipt(
                 {key: persisted[key] for key in channel_defaults}
             )
             projected["mode"] = str(projected["mode"]).upper()
+            for key in (
+                "outcome",
+                "next_action",
+                "retry_at",
+                "attempt_id",
+                "first_failure_at",
+            ):
+                if key in persisted:
+                    projected[key] = persisted[key]
+            if (
+                public_name != "external_watcher"
+                and projected["mode"] == "ACTIVE"
+                and projected["success"]
+                and _mobile_proof_expired(projected, generated_at=generated_at)
+            ):
+                projected["proof_expired"] = True
         delivery[public_name] = projected
 
     persisted_modes = {
@@ -509,6 +523,7 @@ def _receipt(
         },
         "providers": {"capabilities": provider_capabilities or []},
         "delivery": delivery,
+        "timeline": (incidents or []) + delivery_incidents(delivery),
         "watchdog": watchdog_projection,
         "recent_runs": recent_runs or [],
     }
@@ -633,46 +648,46 @@ def build_reliability_cockpit(
         )
 
     try:
-        # Watchdog evidence is part of the fail-closed safety ledger. Validate
-        # its full history and authenticated scope generation before provider,
-        # run, pause, zero-enabled or absent-scope views can return.
-        scope = store.get_protection_scope("global", not_after=now)
-        watchdog_incidents = store.watchdog_incidents_with_scope_proof(
-            scope="global",
-            not_after=now,
-        )
-        watchdog_projection = _project_watchdog_incident(
-            watchdog_incidents
-        )
-        provider_capabilities = _provider_capabilities(
-            store,
-            generated_at=now,
-        )
-        safe_run_records = store.run_records(not_after=now)
-        latest_stock_run = max(
-            (
-                record
-                for record in safe_run_records
-                if record["job"]
-                in {"stock-scan:US", "stock-scan:HK", "stock-scan:ALL"}
-            ),
-            key=lambda record: (
-                _parse_timestamp(record["finished_at"]),
-                record["id"],
-            ),
-            default=None,
-        )
-        runtime_state = store.load_provider_runtime_state(
-            strict=True,
-            not_after=now,
-        )
-        recent_runtime_missing = latest_stock_run is not None and runtime_state is None and (
-            now - _parse_timestamp(latest_stock_run["finished_at"])
-            < timedelta(minutes=2)
-        )
-        windows = store.protection_windows()
-        active_integrity = store.integrity_incidents(active_only=True)
-        persisted_delivery = store.delivery_states(not_after=now)
+        with store.read_snapshot():
+            # Watchdog evidence is part of the fail-closed safety ledger. Validate
+            # its full history and authenticated scope generation before provider,
+            # run, pause, zero-enabled or absent-scope views can return.
+            scope = store.get_protection_scope("global", not_after=now)
+            watchdog_incidents = store.watchdog_incidents_with_scope_proof(
+                scope="global",
+                not_after=now,
+            )
+            watchdog_projection = _project_watchdog_incident(watchdog_incidents)
+            runtime_state = store.load_provider_runtime_state(
+                strict=True, not_after=now
+            )
+            provider_capabilities = _provider_capabilities(
+                runtime_state,
+                generated_at=now,
+            )
+            safe_run_records = store.run_records(not_after=now)
+            attempts = store.outbound_attempts(now=now)
+            all_states = store.protection_states()
+            latest_stock_run = next(
+                (
+                    record
+                    for record in safe_run_records
+                    if record["job"]
+                    in {"stock-scan:US", "stock-scan:HK", "stock-scan:ALL"}
+                ),
+                None,
+            )
+            recent_runtime_missing = (
+                latest_stock_run is not None
+                and runtime_state is None
+                and (
+                    now - _parse_timestamp(latest_stock_run["finished_at"])
+                    < timedelta(minutes=2)
+                )
+            )
+            windows = store.protection_windows()
+            active_integrity = store.integrity_incidents(active_only=True)
+            persisted_delivery = store.delivery_states(not_after=now)
         delivery_states = {}
         for channel, delivery_row in persisted_delivery.items():
             projected = dict(delivery_row)
@@ -686,7 +701,49 @@ def build_reliability_cockpit(
                     }
                 )
             delivery_states[channel] = projected
-        all_states = store.protection_states()
+        # A crash between submission and local completion cannot inherit a
+        # previous green proof. Expose only the current generation and no keys.
+        failures: dict[str, str] = {}
+        for attempt in attempts:
+            channel = attempt["channel"]
+            target = delivery_states.get(channel)
+            if (
+                not target
+                or attempt["config_fingerprint"] != current_delivery[channel]
+                or target["config_fingerprint"] != current_delivery[channel]
+            ):
+                continue
+            stamp = attempt["completed_at"] or attempt["started_at"]
+            if attempt["outcome"] != "accepted":
+                failures.setdefault(channel, stamp)
+            elif channel in failures:
+                target["first_failure_at"] = failures.pop(channel)
+            if target["last_attempt_at"] and _parse_timestamp(stamp) < _parse_timestamp(
+                target["last_attempt_at"]
+            ):
+                continue
+            outcome = attempt["outcome"]
+            if outcome == "accepted" and target["error_code"]:
+                continue
+            target.update(
+                outcome=outcome,
+                attempt_id=attempt["id"],
+                retry_at=attempt["retry_at"],
+                next_action={
+                    "uncertain": "verify_before_retry",
+                    "leased": "wait_for_lease",
+                    "accepted": "none",
+                    "rejected": "check_rejection",
+                }[outcome],
+            )
+            if outcome != "accepted":
+                target.update(
+                    last_attempt_at=stamp,
+                    success=None if outcome != "rejected" else False,
+                    error_code=attempt["error_code"] or "leased",
+                )
+        for channel, first in failures.items():
+            delivery_states[channel]["first_failure_at"] = first
         _reject_future_protection_evidence(
             generated_at=now,
             scope=scope,
@@ -795,7 +852,7 @@ def build_reliability_cockpit(
 
         snapshots: list[ProtectionSnapshot] = []
         schedule: list[dict[str, Any]] = []
-        due_gap = False
+        gaps_by_market: dict[str, list[datetime]] = {}
         unresolved_bad = False
         coverage_mismatch = False
         missing_baseline = False
@@ -873,7 +930,7 @@ def build_reliability_cockpit(
                     now,
                 )
                 if item.expected_at.astimezone(UTC) >= activation
-                and item.deadline_at.astimezone(UTC) <= now
+                and item.overdue_at(now)
             )
             due_statuses = [
                 (
@@ -901,7 +958,7 @@ def build_reliability_cockpit(
             for due_window in due_windows:
                 persisted = window_by_key.get(due_window.key)
                 if persisted is None or persisted["status"] == "pending":
-                    due_gap = True
+                    gaps_by_market.setdefault(market, []).append(due_window.deadline_at)
                 elif persisted["status"] == "bad" and not _bad_window_absorbed(
                     snapshot,
                     due_window.deadline_at.astimezone(UTC),
@@ -911,7 +968,7 @@ def build_reliability_cockpit(
             window = window_by_key.get(expected.key) if applicable else None
             if not applicable:
                 deadline_state = "outside_activation"
-            elif now <= expected.deadline_at.astimezone(UTC):
+            elif not expected.overdue_at(now) and (window is None or window["status"] != "bad"):
                 deadline_state = (
                     "completed"
                     if window is not None and window["status"] == "good"
@@ -919,10 +976,8 @@ def build_reliability_cockpit(
                 )
             elif window is None:
                 deadline_state = "missing"
-                due_gap = True
             elif window["status"] == "pending":
                 deadline_state = "pending"
-                due_gap = True
             else:
                 deadline_state = (
                     "completed" if window["status"] == "good" else "bad"
@@ -1101,14 +1156,7 @@ def build_reliability_cockpit(
             for market, candidates in market_candidates.items()
         }
         market_projection = project_market_candidates(latest_market_candidates)
-        legacy_all_run = max(
-            legacy_all_runs,
-            key=lambda record: (
-                _parse_timestamp(record["finished_at"]),
-                record["id"],
-            ),
-            default=None,
-        )
+        legacy_all_run = next(iter(legacy_all_runs), None)
         legacy_projection: tuple[dict[str, Any], dict[str, Any]] | None = None
         if legacy_all_run is not None:
             detail = legacy_all_run["detail"]
@@ -1176,7 +1224,30 @@ def build_reliability_cockpit(
             provider_capabilities=provider_capabilities,
             watchdog=watchdog_projection,
         )
-    if due_gap:
+    incidents = market_incidents(snapshots, safe_run_records, configured, epochs)
+    if gaps_by_market:
+        for name, gaps in gaps_by_market.items():
+            last = all_states.get(f"market:{name}")
+            incidents.insert(
+                0,
+                {
+                    "id": f"{name}-DUE",
+                    "scope": name,
+                    "status": "OPEN",
+                    "color": "RED",
+                    "title": f"{name} · {len(gaps)} 个扫描窗口缺少完成证据",
+                    "opened_at": gaps[0].astimezone(UTC).isoformat(),
+                    "updated_at": now.isoformat(),
+                    "last_success_at": last.last_success_at.isoformat()
+                    if last and last.last_success_at
+                    else None,
+                    "summary": "涉及 "
+                    + "、".join(sorted(k for k, v in configured.items() if v == name)),
+                    "reason_codes": ["deadline_missed"],
+                    "next_actions": ["先核查扫描任务与完成证据，再核验送达。"],
+                    "evidence": [],
+                },
+            )
         return _receipt(
             generated_at=now,
             state=ProtectionState.BLIND,
@@ -1187,7 +1258,7 @@ def build_reliability_cockpit(
             schedule=schedule,
             delivery_states=delivery_states,
             provider_capabilities=provider_capabilities,
-            watchdog=watchdog_projection,
+            watchdog=watchdog_projection, incidents=incidents,
         )
     if coverage_mismatch:
         return _receipt(
@@ -1200,7 +1271,7 @@ def build_reliability_cockpit(
             schedule=schedule,
             delivery_states=delivery_states,
             provider_capabilities=provider_capabilities,
-            watchdog=watchdog_projection,
+            watchdog=watchdog_projection, incidents=incidents,
         )
     if unresolved_bad:
         return _receipt(
@@ -1213,7 +1284,7 @@ def build_reliability_cockpit(
             schedule=schedule,
             delivery_states=delivery_states,
             provider_capabilities=provider_capabilities,
-            watchdog=watchdog_projection,
+            watchdog=watchdog_projection, incidents=incidents,
         )
 
     candidate_states = [item.state for item in snapshots]
@@ -1248,5 +1319,5 @@ def build_reliability_cockpit(
         fresh_data=projected_fresh_data,
         trusted_decision=projected_trusted_decision,
         recent_runs=recent_runs[:recent_run_limit],
-        watchdog=watchdog_projection,
+        watchdog=watchdog_projection, incidents=incidents,
     )

@@ -377,6 +377,8 @@ class _MobileDeliveryRejected(RuntimeError):
 def _mobile_report_error(report: MobileDeliveryReport) -> str | None:
     if report.accepted:
         return None
+    if report.status == "invalid_report":
+        return "invalid_report"
     for channel in report.required_channels:
         for item in report.channels:
             if item.channel == channel and not item.accepted:
@@ -719,6 +721,38 @@ def _provider_capability_failures(
             }
         )
     return failures
+
+
+def _provider_impacts(
+    failures: Sequence[Mapping[str, str]],
+    results: Sequence[Mapping[str, Any]],
+    rules: RulesConfig,
+) -> list[dict[str, Any]]:
+    """Retain rule eligibility, never values, thresholds or message bodies."""
+    by_ticker = {row["ticker"]: row for row in results}
+    impacts = []
+    for failure in failures:
+        ticker = failure["ticker"]
+        instrument = rules.watchlist[ticker]
+        if not instrument.enabled:
+            continue
+        ids = {rule.id for rule in instrument.buy_rules + instrument.sell_rules}
+        known = {
+            row["rule_id"]
+            for row in by_ticker.get(ticker, {}).get("rule_results", [])
+            if row["status"] in {"TRIGGERED", "NOT_TRIGGERED"}
+        } & ids
+        impacts.append(
+            {
+                **{
+                    key: failure[key]
+                    for key in ("provider", "operation", "market", "reason", "ticker")
+                },
+                "unavailable": sorted(ids - known),
+                "usable": sorted(known),
+            }
+        )
+    return impacts
 
 
 def _revalidate_snapshot_for_decision(
@@ -1695,6 +1729,7 @@ def _finalize_due_protection_windows(
                 observed_now,
             )
             if window.expected_at.astimezone(UTC) >= epoch
+            and window.overdue_at(observed_now)
         )
         batch_finalized, event_id = store.finalize_overdue_market_windows(
             market,
@@ -1755,7 +1790,7 @@ def _record_protection_evidence(
         for market, window in windows_by_market.items()
         if window.expected_at.astimezone(UTC)
         >= protection_activated_at_by_market[market]
-        and completed_at > window.deadline_at.astimezone(UTC)
+        and window.overdue_at(completed_at)
         and existing_windows.get(window.key, {}).get("status")
         not in {"good", "bad"}
     ]
@@ -1947,14 +1982,30 @@ async def _ensure_trust_receipt(
     # A UTC-day generation both expires stale proof and avoids resurrecting an
     # old outbox edge after disable/re-enable with the same credentials.
     delivery_states = store.delivery_states(not_after=now)
-    trust_generation = ":".join(
-        f"{channel}-{delivery_states[channel]['generation']}"
-        for channel in configured_mobile_channels(settings)
-    )
     trust_day = now.astimezone(UTC).date().isoformat()
+    trust_key = f"trust:startup:{trust_day}"
+    channel_keys: dict[str, str] = {
+        channel: f"{trust_key}:{channel}-{delivery_states[channel]['generation']}"
+        for channel in configured_mobile_channels(settings)
+    }
+    # Before channel-specific keys, a combined key encoded both generation
+    # numbers. Reuse proof only for the same day, channel and configuration.
+    fingerprints = delivery_config_fingerprints(settings)
+    for row in store.outbound_deliveries(not_after=now):
+        channel = row["channel"]
+        old_key = row["business_key"]
+        if (
+            channel in channel_keys
+            and row["status"] == "sent"
+            and row["config_fingerprint"] == fingerprints[channel]
+            and old_key.startswith(trust_key + ":")
+            and channel_keys[channel].split(":")[-1] in old_key.split(":")[3:]
+        ):
+            channel_keys[channel] = old_key
     report = await deliver_mobile(
         store,
-        business_key=f"trust:startup:{trust_day}:{trust_generation}",
+        business_key=trust_key,
+        channel_keys=channel_keys,
         kind="trust",
         payload=TRUST_RECEIPT_MESSAGE,
         settings=settings,
@@ -1966,7 +2017,7 @@ async def _ensure_trust_receipt(
             else None
         ),
     )
-    if not report.attempted and report.accepted:
+    if not report.attempted:
         return False, None, None
     error = _mobile_report_error(report)
     return report.attempted, report.accepted, error
@@ -2034,7 +2085,7 @@ async def run_stock_scan(
         store = StateStore(STATE_PATH)
         try:
             try:
-                store.run_records(not_after=started_at)
+                store.run_records(not_after=started_at, limit=1)
             except CorruptProtectionStateError:
                 run_log_corrupt = True
                 protection_corruption = "state_corrupt"
@@ -2405,6 +2456,10 @@ async def run_stock_scan(
                 "trusted_decision_coverage": coverage.model_dump(mode="json"),
                 "provider_capability_failures": provider_failures,
             }
+            if provider_failures:
+                reliability_summary["provider_impacts"] = _provider_impacts(
+                    raw_provider_failures, results, rules
+                )
             if selected_market is None:
                 market_by_ticker = {
                     ticker: instrument.market
@@ -4081,6 +4136,21 @@ def _render_reliability_cockpit(receipt: Mapping[str, Any]) -> None:
             _display_value(item["error_code"]),
         )
     console.print(delivery_table)
+    for incident in receipt.get("timeline", []):
+        console.print(
+            f"{incident['scope']} · {incident['status']} · {incident['title']}  "
+            f"{incident['opened_at']} → {incident['updated_at']}  "
+            f"{incident['summary']}  首个缺口 {incident.get('first_gap_at', incident['opened_at'])}  "
+            f"最近成功 {incident['last_success_at'] or '暂无证据'}",
+            markup=False,
+        )
+        for evidence in incident["evidence"]:
+            console.print(
+                f"  {evidence['ticker']}  {evidence['scan_at']}  缺失 {'、'.join(evidence['unavailable']) or '无'}  "
+                f"可核验 {'、'.join(evidence['usable']) or '无'}",
+                markup=False,
+            )
+        console.print("  " + " ".join(incident["next_actions"]), markup=False)
 
     run_table = Table(title="最近运行时间线")
     run_table.add_column("完成时间")

@@ -1,6 +1,6 @@
 # 可信沉默（Trusted Silence）可靠性契约
 
-状态：Foundation 运行契约｜更新：2026-08-10
+状态：Foundation 运行契约｜更新：2026-12-30
 
 Alpha Guard 的产品承诺不是“没有提醒”，而是“能够证明为什么没有提醒”。只有当预期扫描按时完成、启用范围被完整覆盖、规则所需字段足够新鲜、运行账本可信，并且启用的送达链路可用时，沉默才可以被标为可信。
 
@@ -123,7 +123,21 @@ uv run alpha-guard status --json
 
 桌面 Cockpit 只负责把这四问可视化，不能自行重新计算或覆盖 SQLite 账本；未来 Web 同样受此约束。
 
+### 快照与事故核对
+
+桌面顶部同时显示收据生成时间、最后刷新成功时间及 UTC 偏移。刷新失败或连接断开后，四张卡片保留原值并标明历史快照。重连只改变连接状态。只有生成时间更新的完整收据可以移除缓存提示。离线 fixture 始终带有独立标识。
+
+用 `status --json` 的 `timeline` 对照「事故记录」。每个市场的最近一次保护事故按提供者和操作分组，记录首个缺口、最近成功、恢复进度和下一步。展开后可以查看当时缺失的规则 ID 和仍能核验的规则 ID。旧运行记录没有逐标的归因时只展示已知范围。已恢复的事件可在「全部记录」查看。缺少配置、渠道超时和市场覆盖不足分别判断。
+
+### 渠道受理与未知结果
+
+发送前以事务建立租约并记录一次尝试。服务受理为 `accepted`，明确拒绝为 `rejected`，持有租约为 `leased`，超时、响应无法确认或租约过期且没有完成记录为 `uncertain`。只有所有必需渠道各有一份受理证明时，聚合结果才成功。当前适配器无法可靠查询未知结果。补发可能重复，放弃可能漏发，先核对接收端。保留原业务边沿触发策略，不新增发送任务。未知结果的下一次尝试须等待 1 秒起的指数退避，上限 300 秒，崩溃后至少等到租约截止再过 1 秒。配置变更只影响本渠道。
+
+`delivery` 保留当前代际的尝试编号、状态、低基数错误码、下一步和可重试时间（如适用）。本地 `outbound_attempts` 只保存业务标识、渠道、配置摘要、时点与结果。既有 `outbound_deliveries` 成功证明仍有效。服务受理不证明手机收到。切回旧版前先停止发送并备份，旧版不会识别退避信息或新增的逐规则证据。
+
 ### 30 天 SLO
+
+预期窗口含截止瞬间。完成时间等于截止时间仍准时。尚未完成的窗口仅在当前时间严格超过截止时间后计入分母和违约数。已明确失败和独立完整性事故仍立即显示。启用前的预期时点不追补。历史查询按闭区间列举截止时间，是否逾期由窗口的 `overdue_at` 判断。
 
 Silence Plane 的 SLO 是“过去 30 天内，启用责任对应的预期 full-scan 窗口有 99% 形成合格证据”。它不是收益率、行情准确率、规则命中率或 Telegram/WhatsApp 到达人类设备的保证。
 
@@ -137,6 +151,21 @@ burn_rate = error_rate / 0.01
 没有合格预期窗口时，比例和 burn rate 应为 `null`，而不是伪造 0% 错误或 `GREEN`。`burn_rate=1` 表示正以刚好耗尽 30 天错误预算的速度运行；大于 1 表示超预算。Cockpit 同时保留计数，避免小样本百分比误导。
 
 这一定义贴近 [Google SRE Workbook 的 SLO 与 burn-rate 告警](https://sre.google/workbook/alerting-on-slos/)；批任务还应记录最近成功、耗时与完成状态，参考 [Prometheus instrumentation practices](https://prometheus.io/docs/practices/instrumentation/)。告警以边沿、错误预算和可行动症状为主，不为每个内部异常分别刷屏。
+
+### 离线回放与升级复核
+
+在已同步开发依赖的仓库根目录运行。回放仅使用合成提供者、固定时钟和临时 SQLite，禁止网络连接，所有通知边沿仅作观察。`dry-run` 仍专注于样例规则，不能用来证明墙钟新鲜度。
+
+```bash
+PYTHONPATH=. .venv/bin/python tests/replay_reliability.py
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q tests/test_reliability_replay.py tests/test_desktop_ui.py
+.venv/bin/python -m pytest -q tests/test_scheduler.py -W error::DeprecationWarning
+PYTHONPATH=. .venv/bin/python tests/benchmark_run_records.py
+```
+
+回放对照 [逐帧预期](../tests/fixtures/reliability_replay.json)，差异定位到 UTC 时刻、标的和字段。覆盖跨日恢复、重复观察、休市、午休和超期。通知边沿字段记录候选事件，不代表实际投递。基准测 5 万条合成运行记录的首次读取、30 次连续读取中位数和 P95，另测一次 Python 分配峰值。每次读取都校验全部历史，单结果查询仅在当次读取内复用完全相同的详情。
+
+交易日历变更前后均执行 [日历夹具](../tests/test_scheduler.py) 并核对时段差异。2024 年样本依据 [港交所年历](https://www.hkex.com.hk/-/media/HKEX-Market/News/HKEX-Calendar/2024-HKEX-Calendar_Final.pdf)、[港股交易时段](https://www.hkex.com.hk/Services/Trading-hours-and-Severe-Weather-Arrangements/Trading-Hours/Securities-Market?sc_lang=en)、[纽交所年历](https://www.nyse.com/publicdocs/ICE_NYSE_2024_Yearly_Trading_Calendar.pdf) 和 [NIST 夏令时规则](https://www.nist.gov/pml/time-and-frequency-division/popular-links/daylight-saving-time-dst)。港股按普通连续交易时段取午休和半日市水位，未覆盖延长早市证券或收市竞价。每日 09:25 和 15 分钟宽限是本项目的调度约定。
 
 ## 外部 dead-man heartbeat
 

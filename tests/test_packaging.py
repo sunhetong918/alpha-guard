@@ -130,6 +130,7 @@ def test_wheel_contains_runtime_modules_and_packages(built_wheel: Path) -> None:
         "state/__init__.py",
         "state/blindness.py",
         "state/cockpit.py",
+        "state/timeline.py",
         "state/contract.py",
         "state/store.py",
     }

@@ -13,9 +13,10 @@ import math
 import secrets
 import sqlite3
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Iterator, Literal
@@ -244,6 +245,21 @@ CREATE TABLE IF NOT EXISTS outbound_deliveries (
 
 CREATE INDEX IF NOT EXISTS idx_outbound_deliveries_status_time
     ON outbound_deliveries(status, updated_at DESC, business_key, channel);
+
+CREATE TABLE IF NOT EXISTS outbound_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    business_key TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    config_fingerprint TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    completed_at TEXT,
+    outcome TEXT NOT NULL CHECK(outcome IN ('leased', 'accepted', 'rejected', 'uncertain')),
+    error_code TEXT,
+    retry_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_outbound_attempt_edge
+    ON outbound_attempts(business_key, channel, config_fingerprint, id);
 
 CREATE TABLE IF NOT EXISTS provider_runtime_state (
     scope_key TEXT PRIMARY KEY,
@@ -1166,6 +1182,93 @@ def _validated_outbound_delivery(
     }
 
 
+def _validated_attempt(row: sqlite3.Row, now: datetime) -> dict[str, Any]:
+    """Project expired, uncommitted sends as unknown without rewriting history."""
+    try:
+        item = dict(row)
+        if (
+            type(item["id"]) is not int
+            or item["id"] <= 0
+            or _outbound_business_key(item["business_key"]) != item["business_key"]
+            or item["channel"] not in {"telegram", "whatsapp"}
+            or _optional_sha256(item["config_fingerprint"])
+            != item["config_fingerprint"]
+            or not item["config_fingerprint"]
+        ):
+            raise ValueError
+        start = _parse_persisted_aware_timestamp(item["started_at"])
+        expires = _parse_persisted_aware_timestamp(item["expires_at"])
+        status = item["outcome"]
+        error = item["error_code"]
+        if start > now or expires <= start:
+            raise ValueError
+        if status == "leased":
+            if (
+                item["completed_at"] is not None
+                or error is not None
+                or item["retry_at"] is not None
+            ):
+                raise ValueError
+            if now >= expires:
+                item.update(
+                    outcome="uncertain",
+                    error_code="lease_expired",
+                    retry_at=_timestamp(expires + timedelta(seconds=1)),
+                )
+        else:
+            end = _parse_persisted_aware_timestamp(item["completed_at"])
+            if not start <= end < expires or end > now:
+                raise ValueError
+            if status == "accepted":
+                if error is not None:
+                    raise ValueError
+            elif (
+                status not in {"rejected", "uncertain"}
+                or not error
+                or (_low_cardinality_code(error, "error") != error)
+            ):
+                raise ValueError
+            if status == "uncertain":
+                if _parse_persisted_aware_timestamp(item["retry_at"]) <= end:
+                    raise ValueError
+            elif item["retry_at"] is not None:
+                raise ValueError
+        return item
+    except (KeyError, TypeError, ValueError):
+        raise CorruptProtectionStateError(
+            "persisted outbound attempt is corrupt"
+        ) from None
+
+
+def _finish_attempt(
+    connection: sqlite3.Connection,
+    key: str,
+    channel: str,
+    fingerprint: str,
+    at: datetime,
+    outcome: str,
+    error: str | None = None,
+) -> None:
+    params = (key, channel, fingerprint)
+    retry_at = None
+    if outcome == "uncertain":
+        previous = connection.execute(
+            """SELECT count(*) FROM outbound_attempts WHERE business_key = ?
+               AND channel = ? AND config_fingerprint = ? AND outcome = 'uncertain'""",
+            params,
+        ).fetchone()[0]
+        retry_at = _timestamp(at + timedelta(seconds=min(300, 2 ** min(9, previous))))
+    cursor = connection.execute(
+        """UPDATE outbound_attempts SET completed_at=?, outcome=?, error_code=?, retry_at=?
+           WHERE id = (SELECT max(id) FROM outbound_attempts
+               WHERE business_key=? AND channel=? AND config_fingerprint=?)
+           AND outcome='leased'""",
+        (_timestamp(at), outcome, error, retry_at, *params),
+    )
+    if cursor.rowcount != 1:
+        raise CorruptProtectionStateError("outbound attempt changed before completion")
+
+
 def _provider_key_from_storage_key(storage_key: Any) -> ProviderKey:
     if not isinstance(storage_key, str):
         raise ValueError("provider runtime storage key must be text")
@@ -1413,6 +1516,7 @@ def _validated_stock_run_detail(
         "fresh_data_coverage",
         "trusted_decision_coverage",
         "provider_capability_failures",
+        "provider_impacts",
         "by_market",
     }
     if not set(reliability).issubset(allowed_reliability) or not {
@@ -1538,6 +1642,43 @@ def _validated_stock_run_detail(
                 or _low_cardinality_code(raw, key) != raw
             ):
                 raise ValueError("stock run provider failure is invalid")
+    impacts = reliability.get("provider_impacts", [])
+    if not isinstance(impacts, list):
+        raise ValueError("provider impacts must be an array")
+    identities = set()
+    for impact in impacts:
+        if not isinstance(impact, dict) or set(impact) != {
+            "provider",
+            "operation",
+            "market",
+            "reason",
+            "ticker",
+            "unavailable",
+            "usable",
+        }:
+            raise ValueError("invalid impact shape")
+        keys = ("provider", "operation", "market", "reason")
+        if not any(
+            all(impact[key] == failure[key] for key in keys)
+            for failure in raw_provider_failures
+        ):
+            raise ValueError("unproven provider failure")
+        if job not in {"stock-scan:ALL", "stock-scan:" + impact["market"]}:
+            raise ValueError("inconsistent impact market")
+        instrument_set_hash((impact["ticker"],))
+        if not isinstance(impact["usable"], list) or not isinstance(
+            impact["unavailable"], list
+        ):
+            raise ValueError("invalid impact rules")
+        ids = impact["usable"] + impact["unavailable"]
+        if ids:
+            instrument_set_hash(ids)  # same canonical identifier grammar, no duplicates
+        identity = tuple(impact[key] for key in (*keys, "ticker"))
+        if identity in identities:
+            raise ValueError("duplicate provider impact")
+        identities.add(identity)
+    if len({impact["ticker"] for impact in impacts}) > selected:
+        raise ValueError("too many affected instruments")
     for key in ("error_tickers", "notification_error_tickers"):
         raw = value.get(key, [])
         if not isinstance(raw, list):
@@ -1619,12 +1760,40 @@ def _validated_stock_run_detail(
         "fresh_data": fresh,
         "trusted_decision": trusted,
         "by_market": by_market,
+        **({"provider_impacts": impacts} if impacts else {}),
     }
+
+
+def _run_detail(job: str, status: str, raw: Any) -> dict[str, Any] | None:
+    if job.startswith("stock-scan:") and job not in {
+        "stock-scan:US",
+        "stock-scan:HK",
+        "stock-scan:ALL",
+    }:
+        raise ValueError("reserved stock run identity is invalid")
+    if not job.startswith("stock-scan:") and job != "news-scan":
+        return None
+    if not isinstance(raw, str):
+        raise ValueError("run detail must be a JSON object")
+    detail = json.loads(raw)
+    if not isinstance(detail, dict):
+        raise ValueError("run detail must be a JSON object")
+    if job != "news-scan":
+        return _validated_stock_run_detail(detail, status=status, job=job)
+    if set(detail) != {
+        "fetched",
+        "review_items",
+        "notified",
+        "notification_failures",
+    } or any(type(value) is not int or value < 0 for value in detail.values()):
+        raise ValueError("news run detail is invalid")
+    return None
 
 
 def _validated_run_record(
     row: Mapping[str, Any],
     *,
+    project_detail: Callable[[str, str, Any], dict[str, Any] | None] = _run_detail,
     not_after: datetime | None = None,
 ) -> dict[str, Any]:
     try:
@@ -1650,42 +1819,7 @@ def _validated_run_record(
         cutoff = _normalise_time(not_after) if not_after is not None else None
         if cutoff is not None and finished > cutoff:
             raise ValueError("run evidence is future-dated")
-        recognized_stock = job in {
-            "stock-scan:US",
-            "stock-scan:HK",
-            "stock-scan:ALL",
-        }
-        if job.startswith("stock-scan:") and not recognized_stock:
-            raise ValueError("reserved stock run identity is invalid")
-        if recognized_stock:
-            raw_detail = row.get("detail")
-            if not isinstance(raw_detail, str):
-                raise ValueError("run detail must be a JSON object")
-            detail = json.loads(raw_detail)
-            if not isinstance(detail, dict):
-                raise ValueError("run detail must be a JSON object")
-            projected_detail = _validated_stock_run_detail(
-                detail,
-                status=status,
-                job=job,
-            )
-        elif job == "news-scan":
-            raw_detail = row.get("detail")
-            if not isinstance(raw_detail, str):
-                raise ValueError("run detail must be a JSON object")
-            detail = json.loads(raw_detail)
-            if not isinstance(detail, dict):
-                raise ValueError("run detail must be a JSON object")
-            if set(detail) != {
-                "fetched",
-                "review_items",
-                "notified",
-                "notification_failures",
-            } or any(type(value) is not int or value < 0 for value in detail.values()):
-                raise ValueError("news run detail is invalid")
-            projected_detail = None
-        else:
-            projected_detail = None
+        projected_detail = project_detail(job, status, row.get("detail"))
     except (
         KeyError,
         TypeError,
@@ -2053,6 +2187,20 @@ class StateStore:
             self._delete_notification_claim(
                 connection, self._incident_claim_key(event_id)
             )
+
+    @contextmanager
+    def read_snapshot(self) -> Iterator[None]:
+        """Pin all reads in one receipt to one SQLite snapshot, under the connection lock."""
+        with self._lock:
+            self._ensure_open()
+            if self._connection.in_transaction:
+                yield
+                return
+            self._connection.execute("BEGIN")
+            try:
+                yield
+            finally:
+                self._connection.rollback()
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
@@ -2692,25 +2840,40 @@ class StateStore:
         ):
             raise ValueError("limit must be a positive integer")
         self._ensure_open()
+        # A single cursor pins the SQLite snapshot. Cache only exact payloads
+        # within this SELECT and only for a single result (no mutable aliases).
+        # Every row still checks identity, chronology and this read's cutoff.
+        project = (
+            lru_cache(maxsize=32, typed=True)(_run_detail)
+            if limit == 1
+            else _run_detail
+        )
+        records: list[dict[str, Any]] = []
         with self._lock:
             rows = self._connection.execute(
                 """
                 SELECT id, job, status, started_at, finished_at, detail
                 FROM run_log
                 """
-            ).fetchall()
-        # Full-table validation deliberately precedes every caller view.  An
-        # old malformed row cannot hide behind a job filter or result limit.
-        records = [
-            _validated_run_record(dict(row), not_after=not_after)
-            for row in rows
-        ]
-        if job_name is not None:
-            records = [item for item in records if item["job"] == job_name]
-        records.sort(
-            key=lambda item: (item["finished_at"], item["id"]),
-            reverse=True,
-        )
+            )
+            for row in rows:
+                record = _validated_run_record(
+                    dict(row), not_after=not_after, project_detail=project
+                )
+                if job_name is not None and record["job"] != job_name:
+                    continue
+                if limit == 1 and records:
+                    if (record["finished_at"], record["id"]) > (
+                        records[0]["finished_at"],
+                        records[0]["id"],
+                    ):
+                        records[0] = record
+                else:
+                    records.append(record)
+        if limit != 1:
+            records.sort(
+                key=lambda item: (item["finished_at"], item["id"]), reverse=True
+            )
         return records[:limit] if limit is not None else records
 
     def repair_corrupt_run_log(
@@ -6431,13 +6594,44 @@ class StateStore:
             if current_status == "sent":
                 self._delete_notification_claim(connection, claim_key)
                 return None
-            return self._acquire_notification_claim(
-                connection,
-                claim_key,
-                key,
-                lease,
-                claimed_at,
+            params = (key, channel_name, fingerprint)
+            last = connection.execute(
+                """SELECT * FROM outbound_attempts WHERE business_key = ?
+                   AND channel = ? AND config_fingerprint = ? ORDER BY id DESC LIMIT 1""",
+                params,
+            ).fetchone()
+            if last is not None:
+                attempt = _validated_attempt(last, claimed_at)
+                if attempt["retry_at"] and claimed_at < _parse_timestamp(
+                    attempt["retry_at"]
+                ):
+                    return None
+            token = self._acquire_notification_claim(
+                connection, claim_key, key, lease, claimed_at
             )
+            if token is not None:
+                connection.execute(
+                    """INSERT INTO outbound_attempts
+                       (business_key,channel,config_fingerprint,started_at,expires_at,outcome)
+                       VALUES (?,?,?,?,?,'leased')""",
+                    (*params, _timestamp(claimed_at), _timestamp(claimed_at + lease)),
+                )
+            return token
+
+    def outbound_attempts(
+        self, *, now: datetime, business_key: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Validate all attempts, including superseded generations, before filtering."""
+        at = _normalise_time(now)
+        self._ensure_open()
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM outbound_attempts ORDER BY id"
+            )
+            attempts = [_validated_attempt(row, at) for row in rows]
+        if business_key is not None:
+            return [item for item in attempts if item["business_key"] == business_key]
+        return attempts
 
     def mark_outbound_delivery_sent(
         self,
@@ -6485,6 +6679,7 @@ class StateStore:
                 raise CorruptProtectionStateError(
                     "outbound delivery changed before completion"
                 )
+            _finish_attempt(connection, key, channel_name, fingerprint, completed_at, "accepted")
             self._delete_notification_claim(connection, claim_key)
 
     def mark_outbound_delivery_failed(
@@ -6495,6 +6690,7 @@ class StateStore:
         claim_token: str,
         error_code: str,
         *,
+        uncertain: bool = False,
         now: datetime | None = None,
     ) -> None:
         key = _outbound_business_key(business_key)
@@ -6537,6 +6733,8 @@ class StateStore:
                 raise CorruptProtectionStateError(
                     "outbound delivery changed before failure recording"
                 )
+            _finish_attempt(connection, key, channel_name, fingerprint, completed_at,
+                            "uncertain" if uncertain else "rejected", error)
             self._delete_notification_claim(connection, claim_key)
 
     def outbound_deliveries(

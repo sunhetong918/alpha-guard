@@ -1,0 +1,511 @@
+[
+  {
+    "at": "2024-03-11T13:25:00Z",
+    "market": "US",
+    "case": "baseline",
+    "observation_id": "scan:market:US:2024-03-11T13:25:00+00:00",
+    "phase": "pre_open",
+    "expected": "2024-03-11T13:25:00+00:00",
+    "deadline": "2024-03-11T13:40:00+00:00",
+    "window": "completed",
+    "next": "2024-03-12T13:25:00+00:00",
+    "watermark": "2024-03-08T21:00:00+00:00",
+    "instruments": {
+      "AAA": {
+        "source": "2024-03-08T21:00:00+00:00",
+        "decision": "NONE"
+      },
+      "BBB": {
+        "source": "2024-03-08T21:00:00+00:00",
+        "decision": "NONE"
+      },
+      "CCC": {
+        "source": "2024-03-08T21:00:00+00:00",
+        "decision": "NONE"
+      }
+    },
+    "color": "GREEN",
+    "state": "HEALTHY",
+    "reasons": [],
+    "affected": [],
+    "edges": [
+      "healthy"
+    ],
+    "notification_edges": [],
+    "channel": null,
+    "actions": []
+  },
+  {
+    "at": "2024-03-11T13:35:00Z",
+    "market": "US",
+    "case": "one_stale",
+    "observation_id": "scan:market:US:2024-03-11T13:35:00+00:00",
+    "phase": "open",
+    "expected": "2024-03-11T13:25:00+00:00",
+    "deadline": "2024-03-11T13:40:00+00:00",
+    "window": "completed",
+    "next": "2024-03-12T13:25:00+00:00",
+    "watermark": null,
+    "instruments": {
+      "AAA": {
+        "source": "2024-03-08T13:35:00+00:00",
+        "decision": "UNKNOWN"
+      },
+      "BBB": {
+        "source": "2024-03-11T13:35:00+00:00",
+        "decision": "NONE"
+      },
+      "CCC": {
+        "source": "2024-03-11T13:35:00+00:00",
+        "decision": "NONE"
+      }
+    },
+    "color": "AMBER",
+    "state": "DEGRADED",
+    "reasons": [
+      "partial_coverage",
+      "stale_data"
+    ],
+    "affected": [
+      "AAA"
+    ],
+    "edges": [
+      "degraded"
+    ],
+    "notification_edges": [
+      "degraded"
+    ],
+    "channel": null,
+    "actions": [
+      [
+        "检查数据来源与覆盖缺口，等待两次独立完整扫描。"
+      ]
+    ]
+  },
+  {
+    "at": "2024-03-11T13:36:00Z",
+    "market": "US",
+    "case": "source_timeout",
+    "observation_id": "scan:market:US:2024-03-11T13:36:00+00:00",
+    "phase": "open",
+    "expected": "2024-03-11T13:25:00+00:00",
+    "deadline": "2024-03-11T13:40:00+00:00",
+    "window": "completed",
+    "next": "2024-03-12T13:25:00+00:00",
+    "watermark": null,
+    "instruments": {
+      "AAA": {
+        "source": "2024-03-08T13:36:00+00:00",
+        "decision": "UNKNOWN"
+      },
+      "BBB": {
+        "source": "2024-03-11T13:36:00+00:00",
+        "decision": "NONE"
+      },
+      "CCC": {
+        "source": "2024-03-11T13:36:00+00:00",
+        "decision": "NONE"
+      }
+    },
+    "color": "AMBER",
+    "state": "DEGRADED",
+    "reasons": [
+      "partial_coverage",
+      "provider_degraded",
+      "provider:timeout",
+      "stale_data"
+    ],
+    "affected": [
+      "AAA"
+    ],
+    "edges": [],
+    "notification_edges": [],
+    "channel": null,
+    "actions": [
+      [
+        "检查数据来源与覆盖缺口，等待两次独立完整扫描。"
+      ]
+    ]
+  },
+  {
+    "at": "2024-03-11T13:37:00Z",
+    "market": "US",
+    "case": "channel_timeout",
+    "observation_id": "scan:market:US:2024-03-11T13:37:00+00:00",
+    "phase": "open",
+    "expected": "2024-03-11T13:25:00+00:00",
+    "deadline": "2024-03-11T13:40:00+00:00",
+    "window": "completed",
+    "next": "2024-03-12T13:25:00+00:00",
+    "watermark": null,
+    "instruments": {
+      "AAA": {
+        "source": "2024-03-08T13:37:00+00:00",
+        "decision": "UNKNOWN"
+      },
+      "BBB": {
+        "source": "2024-03-11T13:37:00+00:00",
+        "decision": "NONE"
+      },
+      "CCC": {
+        "source": "2024-03-11T13:37:00+00:00",
+        "decision": "NONE"
+      }
+    },
+    "color": "RED",
+    "state": "BLIND",
+    "reasons": [
+      "partial_coverage",
+      "provider_degraded",
+      "provider:timeout",
+      "stale_data",
+      "whatsapp_unavailable"
+    ],
+    "affected": [
+      "AAA"
+    ],
+    "edges": [],
+    "notification_edges": [],
+    "channel": "uncertain",
+    "actions": [
+      [
+        "检查数据来源与覆盖缺口，等待两次独立完整扫描。"
+      ],
+      [
+        "先核对接收端记录，再按原策略决定是否补发。"
+      ]
+    ]
+  },
+  {
+    "at": "2024-03-11T13:38:00Z",
+    "market": "US",
+    "case": "partial",
+    "observation_id": "scan:market:US:2024-03-11T13:38:00+00:00",
+    "phase": "open",
+    "expected": "2024-03-11T13:25:00+00:00",
+    "deadline": "2024-03-11T13:40:00+00:00",
+    "window": "completed",
+    "next": "2024-03-12T13:25:00+00:00",
+    "watermark": null,
+    "instruments": {
+      "AAA": {
+        "source": "2024-03-08T13:38:00+00:00",
+        "decision": "UNKNOWN"
+      },
+      "BBB": {
+        "source": "2024-03-08T13:38:00+00:00",
+        "decision": "UNKNOWN"
+      },
+      "CCC": {
+        "source": "2024-03-11T13:38:00+00:00",
+        "decision": "NONE"
+      }
+    },
+    "color": "AMBER",
+    "state": "DEGRADED",
+    "reasons": [
+      "partial_coverage",
+      "stale_data"
+    ],
+    "affected": [
+      "AAA",
+      "BBB"
+    ],
+    "edges": [],
+    "notification_edges": [],
+    "channel": "accepted",
+    "actions": [
+      [
+        "检查数据来源与覆盖缺口，等待两次独立完整扫描。"
+      ],
+      [
+        "核对接收端记录。"
+      ]
+    ]
+  },
+  {
+    "at": "2024-03-11T21:00:00Z",
+    "market": "US",
+    "case": "first_full",
+    "observation_id": "scan:market:US:2024-03-11T21:00:00+00:00",
+    "phase": "post_close",
+    "expected": "2024-03-11T13:25:00+00:00",
+    "deadline": "2024-03-11T13:40:00+00:00",
+    "window": "completed",
+    "next": "2024-03-12T13:25:00+00:00",
+    "watermark": "2024-03-11T20:00:00+00:00",
+    "instruments": {
+      "AAA": {
+        "source": "2024-03-11T20:00:00+00:00",
+        "decision": "NONE"
+      },
+      "BBB": {
+        "source": "2024-03-11T20:00:00+00:00",
+        "decision": "NONE"
+      },
+      "CCC": {
+        "source": "2024-03-11T20:00:00+00:00",
+        "decision": "NONE"
+      }
+    },
+    "color": "BLUE",
+    "state": "RECOVERING",
+    "reasons": [],
+    "affected": [],
+    "edges": [
+      "recovering"
+    ],
+    "notification_edges": [],
+    "channel": "accepted",
+    "actions": [
+      [
+        "再完成一次不同观察 ID 的新鲜全量扫描。"
+      ]
+    ]
+  },
+  {
+    "at": "2024-03-11T21:00:00Z",
+    "market": "US",
+    "case": "duplicate",
+    "observation_id": "scan:market:US:2024-03-11T21:00:00+00:00",
+    "phase": "post_close",
+    "expected": "2024-03-11T13:25:00+00:00",
+    "deadline": "2024-03-11T13:40:00+00:00",
+    "window": "completed",
+    "next": "2024-03-12T13:25:00+00:00",
+    "watermark": "2024-03-11T20:00:00+00:00",
+    "instruments": {
+      "AAA": {
+        "source": "2024-03-11T20:00:00+00:00",
+        "decision": "NONE"
+      },
+      "BBB": {
+        "source": "2024-03-11T20:00:00+00:00",
+        "decision": "NONE"
+      },
+      "CCC": {
+        "source": "2024-03-11T20:00:00+00:00",
+        "decision": "NONE"
+      }
+    },
+    "color": "BLUE",
+    "state": "RECOVERING",
+    "reasons": [],
+    "affected": [],
+    "edges": [],
+    "notification_edges": [],
+    "channel": "accepted",
+    "actions": [
+      [
+        "再完成一次不同观察 ID 的新鲜全量扫描。"
+      ]
+    ]
+  },
+  {
+    "at": "2024-03-12T13:25:00Z",
+    "market": "US",
+    "case": "second_full",
+    "observation_id": "scan:market:US:2024-03-12T13:25:00+00:00",
+    "phase": "pre_open",
+    "expected": "2024-03-12T13:25:00+00:00",
+    "deadline": "2024-03-12T13:40:00+00:00",
+    "window": "completed",
+    "next": "2024-03-13T13:25:00+00:00",
+    "watermark": "2024-03-11T20:00:00+00:00",
+    "instruments": {
+      "AAA": {
+        "source": "2024-03-11T20:00:00+00:00",
+        "decision": "NONE"
+      },
+      "BBB": {
+        "source": "2024-03-11T20:00:00+00:00",
+        "decision": "NONE"
+      },
+      "CCC": {
+        "source": "2024-03-11T20:00:00+00:00",
+        "decision": "NONE"
+      }
+    },
+    "color": "GREEN",
+    "state": "HEALTHY",
+    "reasons": [],
+    "affected": [],
+    "edges": [
+      "recovered"
+    ],
+    "notification_edges": [
+      "recovered"
+    ],
+    "channel": "accepted",
+    "actions": [
+      [
+        "已取得两份独立完整证据，继续核对下一窗口。"
+      ]
+    ]
+  },
+  {
+    "at": "2024-03-13T13:40:00Z",
+    "market": "US",
+    "case": "at_deadline",
+    "observation_id": null,
+    "phase": "open",
+    "expected": "2024-03-13T13:25:00+00:00",
+    "deadline": "2024-03-13T13:40:00+00:00",
+    "window": "within_grace",
+    "next": "2024-03-14T13:25:00+00:00",
+    "watermark": null,
+    "instruments": {
+      "AAA": {
+        "source": null,
+        "decision": null
+      },
+      "BBB": {
+        "source": null,
+        "decision": null
+      },
+      "CCC": {
+        "source": null,
+        "decision": null
+      }
+    },
+    "color": "GREEN",
+    "state": "HEALTHY",
+    "reasons": [],
+    "affected": [],
+    "edges": [],
+    "notification_edges": [],
+    "channel": "accepted",
+    "actions": [
+      [
+        "已取得两份独立完整证据，继续核对下一窗口。"
+      ]
+    ]
+  },
+  {
+    "at": "2024-03-13T13:40:00.000001Z",
+    "market": "US",
+    "case": "missed",
+    "observation_id": null,
+    "phase": "open",
+    "expected": "2024-03-13T13:25:00+00:00",
+    "deadline": "2024-03-13T13:40:00+00:00",
+    "window": "missing",
+    "next": "2024-03-14T13:25:00+00:00",
+    "watermark": null,
+    "instruments": {
+      "AAA": {
+        "source": null,
+        "decision": null
+      },
+      "BBB": {
+        "source": null,
+        "decision": null
+      },
+      "CCC": {
+        "source": null,
+        "decision": null
+      }
+    },
+    "color": "RED",
+    "state": "BLIND",
+    "reasons": [
+      "deadline_missed"
+    ],
+    "affected": [
+      "AAA",
+      "BBB",
+      "CCC"
+    ],
+    "edges": [],
+    "notification_edges": [],
+    "channel": "accepted",
+    "actions": [
+      [
+        "先核查扫描任务与完成证据，再核验送达。"
+      ],
+      [
+        "已取得两份独立完整证据，继续核对下一窗口。"
+      ]
+    ]
+  },
+  {
+    "at": "2024-04-02T01:25:00Z",
+    "market": "HK",
+    "case": "baseline",
+    "observation_id": "scan:market:HK:2024-04-02T01:25:00+00:00",
+    "phase": "pre_open",
+    "expected": "2024-04-02T01:25:00+00:00",
+    "deadline": "2024-04-02T01:40:00+00:00",
+    "window": "completed",
+    "next": "2024-04-03T01:25:00+00:00",
+    "watermark": "2024-03-28T08:00:00+00:00",
+    "instruments": {
+      "00001": {
+        "source": "2024-03-28T08:00:00+00:00",
+        "decision": "NONE"
+      }
+    },
+    "color": "GREEN",
+    "state": "HEALTHY",
+    "reasons": [],
+    "affected": [],
+    "edges": [
+      "healthy"
+    ],
+    "notification_edges": [],
+    "channel": null,
+    "actions": []
+  },
+  {
+    "at": "2024-04-02T04:30:00Z",
+    "market": "HK",
+    "case": "lunch",
+    "observation_id": "scan:market:HK:2024-04-02T04:30:00+00:00",
+    "phase": "closed",
+    "expected": "2024-04-02T01:25:00+00:00",
+    "deadline": "2024-04-02T01:40:00+00:00",
+    "window": "completed",
+    "next": "2024-04-03T01:25:00+00:00",
+    "watermark": "2024-04-02T04:00:00+00:00",
+    "instruments": {
+      "00001": {
+        "source": "2024-04-02T04:00:00+00:00",
+        "decision": "NONE"
+      }
+    },
+    "color": "GREEN",
+    "state": "HEALTHY",
+    "reasons": [],
+    "affected": [],
+    "edges": [],
+    "notification_edges": [],
+    "channel": null,
+    "actions": []
+  },
+  {
+    "at": "2024-04-02T05:01:00Z",
+    "market": "HK",
+    "case": "open",
+    "observation_id": "scan:market:HK:2024-04-02T05:01:00+00:00",
+    "phase": "open",
+    "expected": "2024-04-02T01:25:00+00:00",
+    "deadline": "2024-04-02T01:40:00+00:00",
+    "window": "completed",
+    "next": "2024-04-03T01:25:00+00:00",
+    "watermark": null,
+    "instruments": {
+      "00001": {
+        "source": "2024-04-02T05:01:00+00:00",
+        "decision": "NONE"
+      }
+    },
+    "color": "GREEN",
+    "state": "HEALTHY",
+    "reasons": [],
+    "affected": [],
+    "edges": [],
+    "notification_edges": [],
+    "channel": null,
+    "actions": []
+  }
+]

@@ -3360,8 +3360,15 @@ def test_failed_send_retains_evaluation_and_is_retried(monkeypatch, tmp_path) ->
     assert first["results"][0]["decision"] == "BUY_REVIEW"
     assert first["results"][0]["notified"] is False
 
-    second = asyncio.run(
+    blocked = asyncio.run(
         main.run_stock_scan(notify=True, record_run=False, now=replay_now)
+    )
+
+    assert attempts == 1 and blocked["notified"] == 0
+    second = asyncio.run(
+        main.run_stock_scan(
+            notify=True, record_run=False, now=replay_now + timedelta(seconds=2)
+        )
     )
 
     assert attempts == 2
@@ -4105,6 +4112,7 @@ def test_signal_failure_does_not_send_probe_or_wash_sticky_error(
 
 
 def test_news_delivery_failure_is_sticky_and_no_attempt_preserves_it(
+    delivery_clock,
     monkeypatch,
     tmp_path,
 ) -> None:
@@ -4153,6 +4161,7 @@ def test_news_delivery_failure_is_sticky_and_no_attempt_preserves_it(
 
     monkeypatch.setattr(main, "filter_news", lambda *_args, **_kwargs: [article])
     monkeypatch.setattr(main, "send_news_alert", succeed_news)
+    delivery_clock.advance()
     recovered = asyncio.run(main.run_news_scan(notify=True, record_run=False))
     assert recovered["notified"] == 1
     with StateStore(state_path) as store:
@@ -4165,6 +4174,7 @@ def test_news_delivery_failure_is_sticky_and_no_attempt_preserves_it(
 
 
 def test_daily_summary_restores_active_delivery_and_records_real_result(
+    delivery_clock,
     monkeypatch,
     tmp_path,
 ) -> None:
@@ -4212,6 +4222,10 @@ def test_daily_summary_restores_active_delivery_and_records_real_result(
     assert failed["success"] is False
     assert failed["error_code"] == "timeout"
 
+    with pytest.raises(TimeoutError):
+        asyncio.run(main._send_daily_summary("US", notify=True))
+    assert attempts == 1
+    delivery_clock.advance()
     asyncio.run(main._send_daily_summary("US", notify=True))
     with StateStore(state_path) as store:
         recovered = store.delivery_states()["telegram"]

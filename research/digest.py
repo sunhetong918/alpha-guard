@@ -308,10 +308,10 @@ def _deliver(path: Path, record: dict[str, Any], *, date_label: str,
                 report = await deliver_mobile(store, business_key=f"digest:{record['id']}", kind="summary",
                                               payload=text, settings=channel_settings, now=datetime.now(UTC))
                 item = next((item for item in report.channels if item.channel == channel), None)
-                if item is None:
+                if item is None or report.status == "invalid_report":
                     channels.append(receipt(channel, "failed", error_code="channel_receipt_missing"))
                     continue
-                status = ("accepted" if item.attempted else "already_accepted") if item.accepted else "failed"
+                status = ("accepted" if item.attempted else "already_accepted") if item.accepted else item.outcome
                 channels.append(receipt(channel, status, attempted=item.attempted,
                                         accepted=item.accepted, error_code=item.error_code))
         if all(item["accepted"] for item in channels):

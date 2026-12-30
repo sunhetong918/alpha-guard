@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from datetime import UTC, datetime
+
 from PySide6.QtCore import QEvent, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QKeySequence, QResizeEvent, QShortcut
 from PySide6.QtWidgets import (
@@ -38,7 +41,7 @@ from .progress_page import RunProgressPage
 from .portfolio_page import PortfolioPage
 from .event_page import EventCalendarPage
 from .instrument_page import InstrumentOverviewPage
-from .widgets import StatusBadge
+from .widgets import StatusBadge, repolish
 
 
 NAV_ITEMS = (
@@ -139,11 +142,15 @@ class MainWindow(QMainWindow):
         client: GuardianClient,
         *,
         auto_refresh: bool = True,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.client = client
         self.snapshot: DashboardSnapshot | None = None
+        self._clock = clock
+        self._refreshed_at: datetime | None = None
+        self.cached = False
         self._research_state: str | None = None
         self._close_state_unverified = False
         self._close_allowed = False
@@ -179,6 +186,10 @@ class MainWindow(QMainWindow):
         stage_layout.setContentsMargins(0, 0, 0, 0)
         stage_layout.setSpacing(0)
         stage_layout.addWidget(self._build_topbar())
+        self.snapshot_notice = QLabel("等待首份完整回执")
+        self.snapshot_notice.setObjectName("snapshotNotice")
+        self.snapshot_notice.setWordWrap(True)
+        stage_layout.addWidget(self.snapshot_notice)
         self.stack = QStackedWidget()
         self.stack.setObjectName("pageStack")
         self.overview_page = OverviewPage()
@@ -452,8 +463,40 @@ class MainWindow(QMainWindow):
                 self.research_page.tabs.setCurrentIndex(index)
                 break
 
+    def _snapshot_status(self, cached: bool) -> None:
+        self.cached = cached
+        snapshot = self.snapshot
+        if cached:
+            self.overall_badge.set_status(
+                StatusColor.GRAY, "历史快照" if snapshot else "保护未知"
+            )
+            self.guardian_badge.set_status(StatusColor.RED, "Guardian 未确认")
+        for panel in self.overview_page.panels:
+            panel.cached.setVisible(cached and snapshot is not None)
+        if snapshot:
+            zone = snapshot.preferences.timezone
+            source = "离线 fixture · " if snapshot.health.source == "fixture" else ""
+            label = "缓存 · 当前保护未知" if cached else "完整快照"
+            text = (
+                f"{source}{label}    生成 {format_time(snapshot.cockpit.generated_at, zone, precise=True)}"
+                f"    最近刷新成功 {format_time(self._refreshed_at, zone)}"
+            )
+        else:
+            text = "当前保护未知 · 尚未收到完整回执"
+        self.snapshot_notice.setText(text)
+        self.snapshot_notice.setProperty("cached", cached)
+        repolish(self.snapshot_notice)
+
     def set_snapshot(self, snapshot: DashboardSnapshot) -> None:
+        if self.snapshot is not None:
+            previous = self.snapshot.cockpit.generated_at
+            if snapshot.cockpit.generated_at < previous or (
+                self.cached and snapshot.cockpit.generated_at == previous
+            ):
+                return
         self.snapshot = snapshot
+        self._refreshed_at = self._clock()
+        self._snapshot_status(False)
         self.overall_badge.set_status(
             snapshot.cockpit.overall_color,
             f"可信沉默：{state_label(snapshot.cockpit.state)}",
@@ -467,7 +510,7 @@ class MainWindow(QMainWindow):
             + format_time(
                 snapshot.health.last_heartbeat_at,
                 snapshot.preferences.timezone,
-                include_date=False,
+                include_date=True,
             )
         )
         self.source_label.setText(f"SOURCE / {snapshot.health.source.upper()}")
@@ -518,13 +561,17 @@ class MainWindow(QMainWindow):
             "error": "Guardian 本地通道异常",
         }
         self.connection_label.setText(labels.get(state, state))
+        if state in {"disconnected", "error", "starting"}:
+            self._snapshot_status(True)
+        elif state == "connected" and self.cached:
+            self.guardian_badge.set_status(StatusColor.GRAY, "已连接 · 待新快照")
 
     def _show_error(self, purpose: str, code: str) -> None:
         suffix = code.split(":", 1)[-1]
         message = SAFE_ERROR_MESSAGES.get(suffix, "Guardian 请求未完成")
         self.statusBar().showMessage(f"{message} · {purpose} · {suffix}", 10_000)
-        if purpose in {"refresh", "transport"}:
-            self.guardian_badge.set_status(StatusColor.RED, "Guardian 不可用")
+        if purpose in {"refresh", "transport", "startup"}:
+            self._snapshot_status(True)
 
     def _show_action(self, receipt: object) -> None:
         if not isinstance(receipt, ActionReceipt):

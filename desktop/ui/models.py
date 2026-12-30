@@ -267,12 +267,14 @@ class DeliveryChannel:
     error_code: str | None
     label: str
     recipient_hint: str
+    outcome: str | None = None
+    proof_expired: bool = False
 
     @property
     def color(self) -> StatusColor:
         if self.mode == "PREVIEW" or not self.configured:
             return StatusColor.GRAY
-        if self.error_code is not None or self.success is False:
+        if self.error_code is not None or self.success is False or self.proof_expired:
             return StatusColor.RED
         if self.last_success_at is None:
             return StatusColor.BLUE
@@ -317,6 +319,8 @@ class DeliveryChannel:
                 public.get("label", defaults[kind]),
                 f"config.channels.{kind.value}.label",
             ),
+            outcome=_optional_string(data.get("outcome"), f"{field}.outcome"),
+            proof_expired=_boolean(data.get("proof_expired", False), f"{field}.proof_expired"),
             recipient_hint=_string(
                 public.get("recipient_hint") or "未公开",
                 f"config.channels.{kind.value}.recipient_hint",
@@ -423,6 +427,24 @@ class AssetStatus:
 
 
 @dataclass(frozen=True, slots=True)
+class RuleImpact:
+    ticker: str
+    unavailable: tuple[str, ...]
+    usable: tuple[str, ...]
+    scan_at: datetime
+
+    @classmethod
+    def from_payload(cls, value: object) -> RuleImpact:
+        item = _mapping(value, "impact")
+        return cls(
+            _string(item.get("ticker"), "impact.ticker"),
+            _strings(item.get("unavailable"), "impact.unavailable"),
+            _strings(item.get("usable"), "impact.usable"),
+            _timestamp(item.get("scan_at"), "impact.scan_at"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class Incident:
     incident_id: str
     color: StatusColor
@@ -434,6 +456,9 @@ class Incident:
     summary: str
     reason_codes: tuple[str, ...]
     next_actions: tuple[str, ...]
+    evidence: tuple[RuleImpact, ...] = ()
+    last_success_at: datetime | None = None
+    first_gap_at: datetime | None = None
 
     @classmethod
     def from_payload(cls, payload: object, index: int) -> Incident:
@@ -459,6 +484,10 @@ class Incident:
             reason_codes=_strings(
                 data.get("reason_codes", []), f"{field}.reason_codes"
             ),
+            last_success_at=_optional_timestamp(data.get("last_success_at"), f"{field}.last_success_at"),
+            first_gap_at=_optional_timestamp(data.get("first_gap_at"), f"{field}.first_gap_at"),
+            evidence=tuple(RuleImpact.from_payload(row)
+                           for row in _sequence(data.get("evidence", []), f"{field}.evidence")),
             next_actions=_strings(
                 data.get("next_actions", []), f"{field}.next_actions"
             ),
@@ -628,7 +657,7 @@ class DashboardSnapshot:
             config_data.get("assets", cockpit_data.get("assets", [])),
             "config.assets",
         )
-        incidents_raw = _sequence(
+        incidents_raw = _sequence(cockpit_data.get("timeline", []), "cockpit.timeline") + _sequence(
             incident_data.get("items", incident_data.get("incidents", [])),
             "incidents.items",
         )

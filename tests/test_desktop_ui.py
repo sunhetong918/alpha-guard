@@ -367,10 +367,10 @@ def test_local_socket_client_uses_canonical_json_rpc_without_blocking_ui(
             "health.get",
             "cockpit.get",
             "config.get",
-            "runs.list",
             "incidents.list",
-            "providers.list",
         }
+        assert snapshots[0].providers == _fixture_snapshot().providers
+        assert len(backend.calls) == 4
         assert client._transport.pending_request_ids == ()
     finally:
         client.close()
@@ -389,3 +389,125 @@ def test_ui_modules_do_not_import_state_store_or_notification_secrets() -> None:
     assert "TELEGRAM_BOT_TOKEN" not in source
     assert "WHATSAPP_ACCESS_TOKEN" not in source
     assert "sqlite3" not in source
+
+
+def test_reconnect_without_snapshot_keeps_cached_badge(qt_app):
+    from dataclasses import replace
+    from datetime import UTC, datetime, timedelta
+    from desktop.ui.window import MainWindow
+
+    at = datetime(2026, 8, 11, 1, 35, tzinfo=UTC)
+    client = _FakeGuardianClient()
+    window = MainWindow(client, auto_refresh=False, clock=lambda: at)
+    window.resize(980, 710)
+    window.setStyleSheet("* {font-size: 16px;}")
+    window.show()
+    original = _fixture_snapshot()
+    old = replace(
+        original,
+        cockpit=replace(
+            original.cockpit,
+            generated_at=at,
+            state="HEALTHY",
+            overall_color=StatusColor.GREEN,
+        ),
+    )
+    client.snapshot_ready.emit(old)
+    at += timedelta(days=1, minutes=1)
+    client.connection_state_changed.emit("disconnected")
+    at += timedelta(seconds=11)
+    window.statusBar().clearMessage()
+    client.connection_state_changed.emit("connected")
+    client.request_failed.emit("refresh", "incomplete_response")
+    client.snapshot_ready.emit(old)
+    qt_app.processEvents()
+    assert window.cached and "缓存" in window.snapshot_notice.text()
+    assert "2026-08-11" in window.snapshot_notice.text()
+    assert "fixture" in window.snapshot_notice.text()
+    assert all(not panel.cached.isHidden() for panel in window.overview_page.panels)
+    assert window.overall_badge.property("statusColor") == "GRAY"
+    client.snapshot_ready.emit(original)
+    assert not window.cached and "局部退化" in window.overall_badge.text()
+    assert all(panel.cached.isHidden() for panel in window.overview_page.panels)
+    client.snapshot_ready.emit(old)
+    assert window.snapshot is original
+    assert not window.cached
+    assert window.snapshot_notice.width() <= window.width()
+    from PySide6.QtWidgets import QScrollArea
+
+    qt_app.processEvents()
+    view = window.overview_page.findChild(QScrollArea)
+    assert window.overview_page.content.width() <= view.viewport().width()
+    window.close()
+
+
+@pytest.mark.parametrize("missing", ["providers", "whatsapp", "schedule", "revision"])
+def test_incomplete_refresh_never_publishes_a_snapshot(qt_app, missing):
+    payload = _fixture_payload()
+    cockpit = payload["cockpit"]
+    cockpit["providers"] = payload["providers"]
+    if missing == "whatsapp":
+        del cockpit["delivery"][missing]
+    elif missing == "revision":
+        del payload["config"][missing]
+    else:
+        del cockpit[missing]
+    client = LocalSocketGuardianClient("offline", TOKEN)
+    snapshots, errors = [], []
+    client.snapshot_ready.connect(snapshots.append)
+    client.request_failed.connect(lambda purpose, code: errors.append((purpose, code)))
+    client._complete_refresh(
+        {
+            "results": {
+                "cockpit.get": payload["cockpit"],
+                "config.get": payload["config"],
+                "health.get": payload["health"],
+                "incidents.list": payload["incidents"],
+            }
+        }
+    )
+    assert not snapshots and errors == [("refresh", "incomplete_response")]
+    client.close()
+
+
+@pytest.fixture(scope="module")
+def offline_receipts():
+    from replay_reliability import replay
+
+    return {frame["case"]: row for row, frame in replay() if frame["market"] == "US"}
+
+
+@pytest.mark.parametrize(
+    ("case", "scan_color", "incident_color"),
+    [
+        ("channel_timeout", "GREEN", "RED"),
+        ("duplicate", "GREEN", "BLUE"),
+        ("second_full", "GREEN", "GREEN"),
+        ("at_deadline", "BLUE", "GREEN"),
+        ("missed", "RED", "RED"),
+    ],
+)
+def test_summary_badges_reflect_their_own_evidence(
+    qt_app, offline_receipts, case, scan_color, incident_color
+):
+    from desktop.ui.pages import IncidentsPage, OverviewPage
+
+    receipt = offline_receipts[case]
+    snapshot = DashboardSnapshot.from_payloads(
+        health=_fixture_payload()["health"],
+        cockpit=receipt,
+        config={},
+        incidents={"items": []},
+        providers=receipt["providers"],
+    )
+    overview = OverviewPage()
+    incidents = IncidentsPage()
+    overview.set_snapshot(snapshot)
+    incidents.set_snapshot(snapshot)
+    summary = overview.scan_panel.body.itemAt(0).layout().itemAt(0).widget()
+    assert summary.property("statusColor") == scan_color
+    assert incidents.open_badge.property("statusColor") == incident_color
+    if case == "missed":
+        assert ".000001" in overview.generated_at.text()
+    overview.close()
+    incidents.close()

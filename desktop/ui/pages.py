@@ -66,6 +66,18 @@ from .widgets import (
 )
 
 
+def _summary_color(colors: Iterable[StatusColor], default: StatusColor) -> StatusColor:
+    present = set(colors)
+    priority = (
+        StatusColor.RED,
+        StatusColor.AMBER,
+        StatusColor.BLUE,
+        StatusColor.GRAY,
+        StatusColor.GREEN,
+    )
+    return next((color for color in priority if color in present), default)
+
+
 def _scroll_page(content: QWidget) -> QScrollArea:
     scroll = QScrollArea()
     scroll.setWidgetResizable(True)
@@ -106,6 +118,22 @@ def _segment(label: str) -> QPushButton:
     return button
 
 
+def _channel_status(channel: DeliveryChannel) -> str:
+    if not channel.configured:
+        return "未配置"
+    if channel.mode == "PREVIEW":
+        return "预览"
+    if channel.proof_expired:
+        return "证明已过期"
+    if channel.outcome in {"uncertain", "leased", "rejected"}:
+        return {"uncertain": "结果未知", "leased": "尝试中", "rejected": "未受理"}[
+            channel.outcome
+        ]
+    return {StatusColor.GREEN: "已验证", StatusColor.RED: "不可用"}.get(
+        channel.color, "待验证"
+    )
+
+
 class OverviewPage(QWidget):
     """The receipt-first answer to the Reliability Cockpit's four questions."""
 
@@ -141,7 +169,8 @@ class OverviewPage(QWidget):
         receipt_layout.addWidget(self.generated_at)
         receipt_layout.addStretch(1)
         receipt_layout.addWidget(self.delivery_mode)
-        receipt_layout.addWidget(StatusBadge(StatusColor.GRAY, "只读 · 不执行交易"))
+        self.readonly_badge = StatusBadge(StatusColor.GRAY, "只读 · 不执行交易")
+        receipt_layout.addWidget(self.readonly_badge)
         layout.addWidget(receipt)
 
         self.grid = QGridLayout()
@@ -215,6 +244,9 @@ class OverviewPage(QWidget):
         if compact == self._compact:
             return
         self._compact = compact
+        # Read-only is also visible in the fixed footer. Keep times readable.
+        self.readonly_badge.setVisible(not compact)
+        self.generated_at.setVisible(not compact)
         for panel in self.panels:
             self.grid.removeWidget(panel)
         if compact:
@@ -235,7 +267,7 @@ class OverviewPage(QWidget):
         receipt = snapshot.cockpit
         self.receipt_id.setText(f"回执  {receipt.receipt_id}")
         self.generated_at.setText(
-            f"生成  {format_time(receipt.generated_at, self._timezone)}"
+            f"生成  {format_time(receipt.generated_at, self._timezone, precise=True)}"
         )
         self.delivery_mode.setText(f"DELIVERY / {receipt.delivery_mode}")
         self._update_scan(snapshot)
@@ -247,10 +279,12 @@ class OverviewPage(QWidget):
         clear_layout(self.scan_panel.body)
         markets = snapshot.cockpit.markets
         completed = sum(item.deadline_state == "completed" for item in markets)
-        color = (
-            StatusColor.GREEN
-            if completed == len(markets) and markets
-            else snapshot.cockpit.overall_color
+        color = _summary_color(
+            (
+                DEADLINE_COLORS.get(item.deadline_state, StatusColor.GRAY)
+                for item in markets
+            ),
+            StatusColor.GRAY,
         )
         summary = QHBoxLayout()
         summary.addWidget(
@@ -281,7 +315,11 @@ class OverviewPage(QWidget):
                 "预期 "
                 f"{format_time(market.expected_at, self._timezone)}  ·  "
                 f"截止 {format_time(market.deadline_at, self._timezone)}  ·  "
-                f"30天 {market.slo_30d.good}/{market.slo_30d.expected}"
+                + (
+                    f"30天 {market.slo_30d.good}/{market.slo_30d.expected}"
+                    if market.slo_30d.expected
+                    else "30天 尚无到期窗口"
+                )
             )
             detail.setObjectName("helpText")
             detail.setWordWrap(True)
@@ -324,12 +362,15 @@ class OverviewPage(QWidget):
         attention = sum(
             item.color in {StatusColor.RED, StatusColor.AMBER} for item in ordered
         )
-        self.provider_panel.body.addWidget(
-            StatusBadge(
-                StatusColor.AMBER if attention else StatusColor.GREEN,
-                f"{attention} 项需要关注" if attention else "能力均正常",
-            )
-        )
+        if attention:
+            summary = StatusBadge(StatusColor.AMBER, f"{attention} 项需要关注")
+        elif not ordered or any(
+            item.color is not StatusColor.GREEN for item in ordered
+        ):
+            summary = StatusBadge(StatusColor.GRAY, "暂无完整能力证明")
+        else:
+            summary = StatusBadge(StatusColor.GREEN, "能力均正常")
+        self.provider_panel.body.addWidget(summary)
         for item in ordered[:3]:
             row = QWidget()
             row_layout = QHBoxLayout(row)
@@ -371,21 +412,17 @@ class OverviewPage(QWidget):
                 + format_time(
                     channel.last_success_at,
                     snapshot.preferences.timezone,
-                    include_date=False,
+                    include_date=True,
                 )
             )
             detail.setObjectName("helpText")
-            row_layout.addWidget(label)
-            row_layout.addStretch(1)
-            row_layout.addWidget(detail)
-            row_layout.addWidget(
-                StatusBadge(
-                    channel.color,
-                    "可用"
-                    if channel.color is StatusColor.GREEN
-                    else "未证明可用",
-                )
-            )
+            info = QVBoxLayout()
+            info.setSpacing(2)
+            info.addWidget(label)
+            detail.setWordWrap(True)
+            info.addWidget(detail)
+            row_layout.addLayout(info, 1)
+            row_layout.addWidget(StatusBadge(channel.color, _channel_status(channel)))
             self.channel_panel.body.addWidget(row)
 
 
@@ -529,6 +566,8 @@ class IncidentsPage(QWidget):
         super().__init__(parent)
         self.setObjectName("incidentsPage")
         self._incidents: tuple[Incident, ...] = ()
+        self._unconfigured = True
+        self._empty_color = StatusColor.GRAY
         self._timezone = "Asia/Shanghai"
         root = QVBoxLayout(self)
         root.setContentsMargins(26, 24, 26, 24)
@@ -580,6 +619,15 @@ class IncidentsPage(QWidget):
         self.detail_scope.setObjectName("mono")
         self.detail_time = QLabel("—")
         self.detail_time.setObjectName("helpText")
+        self.detail_time.setWordWrap(True)
+        self.evidence = QLabel()
+        self.evidence.setTextFormat(Qt.TextFormat.PlainText)
+        self.evidence.setWordWrap(True)
+        self.evidence.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.evidence.hide()
+
         self.detail_summary = QLabel("事故摘要将在这里显示。")
         self.detail_summary.setWordWrap(True)
         self.detail_summary.setObjectName("pageSubtitle")
@@ -599,6 +647,7 @@ class IncidentsPage(QWidget):
         detail_layout.addWidget(self.detail_time)
         detail_layout.addSpacing(6)
         detail_layout.addWidget(self.detail_summary)
+        detail_layout.addWidget(self.evidence)
         detail_layout.addSpacing(8)
         detail_layout.addWidget(reason_heading)
         detail_layout.addWidget(self.detail_reasons)
@@ -606,18 +655,22 @@ class IncidentsPage(QWidget):
         detail_layout.addWidget(actions_heading)
         detail_layout.addWidget(self.detail_actions)
         detail_layout.addStretch(1)
-        splitter.addWidget(self.detail)
+        splitter.addWidget(_scroll_page(self.detail))
         splitter.setSizes([340, 720])
         root.addWidget(splitter, 1)
 
     def set_snapshot(self, snapshot: DashboardSnapshot) -> None:
         self._incidents = snapshot.incidents
+        self._unconfigured = snapshot.cockpit.state in {"PAUSED", "UNCONFIGURED"}
         self._timezone = snapshot.preferences.timezone
-        open_count = sum(
-            item.state is not IncidentState.RESOLVED for item in self._incidents
+        active = [
+            item for item in self._incidents if item.state is not IncidentState.RESOLVED
+        ]
+        self._empty_color = (
+            StatusColor.GRAY if self._unconfigured else snapshot.cockpit.overall_color
         )
-        color = StatusColor.AMBER if open_count else StatusColor.GREEN
-        self.open_badge.set_status(color, f"{open_count} 个处理中")
+        color = _summary_color((item.color for item in active), self._empty_color)
+        self.open_badge.set_status(color, f"{len(active)} 个处理中")
         self._populate()
 
     def _populate(self, *_args: object) -> None:
@@ -644,9 +697,13 @@ class IncidentsPage(QWidget):
             self._clear_detail()
 
     def _clear_detail(self) -> None:
-        self.detail_badge.set_status(StatusColor.GREEN, "当前无开放事故")
+        self.evidence.hide()
+        self.detail_badge.set_status(
+            self._empty_color,
+            "未启用保护" if self._unconfigured else "当前无开放事故",
+        )
         self.detail_id.setText("INCIDENT LEDGER")
-        self.detail_title.setText("没有需要处理的事故")
+        self.detail_title.setText("未配置或已暂停扫描" if self._unconfigured else "未记录开放事故")
         self.detail_scope.setText("—")
         self.detail_time.setText("—")
         self.detail_summary.setText(
@@ -674,6 +731,20 @@ class IncidentsPage(QWidget):
             f"更新 {format_time(incident.updated_at, self._timezone)}"
         )
         self.detail_summary.setText(incident.summary)
+        lines = [f"最近成功　{format_time(incident.last_success_at, self._timezone)}"]
+        if incident.first_gap_at:
+            lines.insert(
+                0, f"首个缺口　{format_time(incident.first_gap_at, self._timezone)}"
+            )
+        for row in incident.evidence:
+            missing = "、".join(row.unavailable) or "无"
+            usable = "、".join(row.usable) or "无"
+            stamp = format_time(row.scan_at, self._timezone)
+            lines.append(
+                f"{row.ticker}　{stamp}　缺失 {missing}　·　当时可核验 {usable}"
+            )
+        self.evidence.setText("\n\n".join(lines))
+        self.evidence.show()
         self.detail_reasons.setText(
             text_lines(reason_label(code) for code in incident.reason_codes)
         )
@@ -833,14 +904,7 @@ class ChannelCard(QFrame):
 
     def set_channel(self, channel: DeliveryChannel, timezone: str) -> None:
         self.title.setText(channel.label)
-        detail = {
-            StatusColor.GREEN: "已验证",
-            StatusColor.RED: "不可用",
-            StatusColor.BLUE: "待验证",
-            StatusColor.AMBER: "局部退化",
-            StatusColor.GRAY: "预览 / 未配置",
-        }[channel.color]
-        self.badge.set_status(channel.color, detail)
+        self.badge.set_status(channel.color, _channel_status(channel))
         self.recipient.setText(f"目标：{channel.recipient_hint}")
         self.last_success.setText(
             f"最近成功：{format_time(channel.last_success_at, timezone)}"

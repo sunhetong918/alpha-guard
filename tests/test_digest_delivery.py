@@ -92,7 +92,7 @@ def test_all_selected_missing_channels_do_not_attempt_network(tmp_path, monkeypa
     assert result["channels"][0]["attempted"] is False
 
 
-def test_retry_preserves_accepted_channel_and_retries_failed_only(tmp_path, monkeypatch):
+def test_retry_preserves_accepted_channel_and_retries_failed_only(tmp_path, monkeypatch, delivery_clock):
     monkeypatch.setattr("config.get_settings", lambda: environment(whatsapp=True))
     calls = {"telegram": 0, "whatsapp": 0}
     async def send(*args, **kwargs):
@@ -105,6 +105,10 @@ def test_retry_preserves_accepted_channel_and_retries_failed_only(tmp_path, monk
     monkeypatch.setattr("notifier.mobile.WhatsAppNotifier.send_template", send_template)
     database = tmp_path / "state.db"
     assert _deliver(database, record(), date_label="2026-10-15")["status"] == "partial"
+    replay = _deliver(database, record(), date_label="2026-10-15")
+    assert replay["channels"][1]["status"] == "uncertain"
+    assert calls == {"telegram": 1, "whatsapp": 1}
+    delivery_clock.advance()
     second = _deliver(database, record(), date_label="2026-10-15")
     assert calls == {"telegram": 1, "whatsapp": 2}
     assert second["status"] == "accepted"
